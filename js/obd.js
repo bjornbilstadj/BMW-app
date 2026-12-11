@@ -13,8 +13,15 @@
  *             BMW UDS 0x14 (slett feilkoder) i styreenhetene, etter eksplisitt
  *             ønske fra eieren, og bare når brukeren trykker (to trykk).
  *             Dette håndheves også i ObdSource._bmwRequest().
- *   ALDRI:    0x2E (skriv), 0x31 (rutiner), 0x34–0x37 (flashing),
- *             0x3B, 0x27 (sikkerhetstilgang).
+ *             KODING (v1.7, etter eksplisitt ønske fra eieren):
+ *               les kodeblokker: KWP 0x1A 80 (identifikasjon) og 0x21 xx (les blokk),
+ *               skriv kodeblokker: KWP 0x3B xx / UDS 0x2E, KUN i styreenhetene i
+ *               CODING_WRITE_ADDRS, KUN blokker appen selv har lest fra bilen, KUN i en
+ *               tilstand bilen allerede har hatt (lært fra backup før/etter), og KUN
+ *               etter brukerens trykk. Se ObdSource.writeCoding().
+ *   ALDRI:    0x31 (rutiner), 0x34–0x37 (flashing), 0x3D (skriv minne),
+ *             0x27 (sikkerhetstilgang), 0x10/0x11 (økter/omstart), og aldri
+ *             skriving i motor, girkasse, bremser, styring, airbag eller CAS.
  */
 (function () {
   "use strict";
@@ -257,6 +264,42 @@
   // Eieren har bedt om å kunne slette feilkoder (UDS 0x14) i alle styreenheter på D-CAN (adresse 0x00–0x7F).
   // Sletting skjer bare når brukeren trykker to ganger på en sletteknapp.
   const canClearModule = (addr) => Number.isInteger(addr) && addr >= 0x00 && addr <= 0x7F;
+
+  /* ---------------------------------------------------------------
+   * KODING (backup → lær fra før/etter → skriv)
+   * ------------------------------------------------------------- */
+  // Bare komfort-styreenheter. Aldri motor, girkasse, bremser, styring, airbag eller CAS (nøkkel/start).
+  const CODING_WRITE_ADDRS = [0x00, 0x60, 0x63, 0x72, 0x78];   // JBE, KOMBI, HU, FRM, IHKA
+  const canWriteCoding = (addr) => CODING_WRITE_ADDRS.includes(addr);
+  // Lesekommandoer for backup: identifikasjon + kodeblokker (KWP2000 readDataByLocalIdentifier)
+  const CODING_READ_REQS = ["1A80", "2101", "2102", "2103", "2104"];
+  // Skrivekommando som hører til en lesekommando (standardpar i KWP2000/UDS)
+  function codingWriteReq(readReq) {
+    if (/^21[0-9A-F]{2}$/i.test(readReq)) return "3B" + readReq.slice(2).toUpperCase();
+    if (/^22[0-9A-F]{4}$/i.test(readReq)) return "2E" + readReq.slice(2).toUpperCase();
+    return null;
+  }
+  const sameBytes = (a, b) => !!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]);
+
+  // Sammenlign to backuper: hvilke blokker og byte er endret?
+  // backup = { modules: { addr: { ident: [..], blocks: { "2101": [..] } } } }
+  function diffBackups(before, after) {
+    const out = [];
+    Object.keys(after.modules || {}).forEach(k => {
+      const a = (before.modules || {})[k], b = after.modules[k];
+      if (!a) return;
+      const changes = [];
+      Object.keys(b.blocks || {}).forEach(req => {
+        const x = (a.blocks || {})[req], y = b.blocks[req];
+        if (!x || sameBytes(x, y)) return;
+        const bytes = [];
+        for (let i = 0; i < Math.max(x.length, y.length); i++) if (x[i] !== y[i]) bytes.push({ i, old: x[i], new: y[i] });
+        changes.push({ read: req, before: x, after: y, bytes, sameLength: x.length === y.length });
+      });
+      if (changes.length) out.push({ addr: +k, sameIdent: sameBytes(a.ident, b.ident) || (!a.ident && !b.ident), ident: b.ident || null, changes });
+    });
+    return out;
+  }
   const u16at = (d, i) => d[i] * 256 + d[i + 1];
   const s16at = (d, i) => { const v = u16at(d, i); return v >= 0x8000 ? v - 0x10000 : v; };
   const u32at = (d, i) => ((d[i] * 16777216) + (d[i + 1] << 16) + (d[i + 2] << 8) + d[i + 3]);
@@ -332,6 +375,7 @@
   window.OBD = {
     PIDS, PID_GROUPS, formatPid, decodeDtc, udsStatusText, decodeStatus,
     BMW_MODULES, moduleInfo, decodeVin, parseResponse, hex2, FUEL_TYPES,
-    SME_ADDR, BATTERY_DIDS, decodeBattery, assessBattery, canClearModule
+    SME_ADDR, BATTERY_DIDS, decodeBattery, assessBattery, canClearModule,
+    CODING_WRITE_ADDRS, canWriteCoding, CODING_READ_REQS, codingWriteReq, diffBackups, sameBytes
   };
 })();

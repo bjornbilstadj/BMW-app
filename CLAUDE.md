@@ -32,7 +32,8 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 
 ## Safety rules for car communication
 - **Read-only.** Only OBD2 modes 01/02/03/07/09/0A and 04 (04 = clear engine DTCs, only on explicit user action), and read-only BMW UDS requests (0x19 ReadDTCInformation, 0x22 ReadDataByIdentifier). UDS 0x14 (clear module DTCs) in **all modules on D-CAN (0x00–0x7F)** – the owner explicitly asked for this (v1.5). Only on explicit user action (two taps), checked by `OBD.canClearModule()` and enforced in `_bmwRequest()`. DTCs are re-read after clearing.
-- **Never** send coding/flashing/write requests (UDS 0x2E, 0x31 routines, 0x34–0x37, 0x3B, security access 0x27). For coding the owner uses BimmerCode.
+- **Coding (v1.7, owner explicitly asked for all three steps and accepted the risk):** read coding with KWP `1A 80` (ident) and `21 01–04` (blocks); write with `3B xx` (or `2E` for a `22` block) **only** in `OBD.CODING_WRITE_ADDRS` (JBE 0x00, KOMBI 0x60, HU 0x63, FRM 0x72, IHKA 0x78), only via `ObdSource.writeCoding()`: ident must match the backup, the current block must equal the expected `from` exactly, `to` is always a block the car itself had (learned by diffing two backups, or a backup restore), each block is read back and the old one is written back on failure. Long messages use STN `STCSEGT1`. App also checks RPM = 0 and voltage ≥ 12.2 V and requires a risk checkbox + two taps. **Not yet tested on a real car.**
+- **Never** send flashing/programming or other write requests (0x31 routines, 0x34–0x37, 0x3D, security access 0x27, session/reset 0x10/0x11), and never write to engine, gearbox, brakes, steering, airbag or CAS.
 
 ## Done (v1.0)
 - `ObdSource` via Web Bluetooth, auto protocol, supported-PID detection, live data, DTCs 03/07/0A, freeze frame 02, readiness 0101, VIN/ECU name/cal ID 09, clear 04.
@@ -44,7 +45,7 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 - **Not confirmed for G26 (i4).** Each value is range-checked in `decodeBattery()`; the raw bytes are shown and included in the copied report so they can be checked.
 
 ## Coding tab (v1.2)
-- `#koding` is a **simulator and BimmerCode checklist only**. The app sends no coding to the car. The owner asked for real coding and accepted the risk; we agreed to start with read-only backup first, which is not built yet.
+- `#koding`: simulator + BimmerCode checklist, and since v1.7 the card «Ekte koding i bilen (beta)»: 1) backup (localStorage `codingBackups`, max 20), 2) learn an option from a before/after diff (`OBD.diffBackups`, one module, same ident, ≤ 8 bytes; saved in `codingPatches`), 3) «Kod inn» / «Angre» / «Skriv tilbake» backup. The simulator has fake coding blocks and a button that fakes a BimmerCode change.
 - Never add options that disable safety systems (airbag/seat occupancy, brake pad wear, seat belt warning). They are listed as blocked with links to repair guides.
 - Owner's other car: E90-family 3-series, VIN WBAVU31090AE84089 (production date unknown → D-CAN or not is unknown).
 

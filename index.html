@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0a0d12">
   <title>BMW Diagnose</title>
   <meta name="claude:search" content="Mobiltilpasset OBD2-diagnoseapp for BMW-biler med OBD-uttak. Kobler til OBDLink CX via Bluetooth eller kjører med simulator. Viser målere, live-data, feilkoder (lagrede, ventende og permanente), fryseramme, beredskapstester, VIN og skanner BMW-styreenheter. Mørkt, bilinspirert design med bunnmeny.">
-  <link rel="stylesheet" href="css/style.css?v=1.6">
+  <link rel="stylesheet" href="css/style.css?v=1.7">
 </head>
 <body>
   <div class="stripe" aria-hidden="true"><span></span><span></span><span></span></div>
@@ -223,7 +223,7 @@
       <div class="card">
         <h2>Koding</h2>
         <p class="muted" id="codingCar"></p>
-        <div class="notice">Simulator: se hva kodingene gjør på bilen under. Appen sender <strong>ingen</strong> koding til bilen – bruk kodelisten nederst i BimmerCode.</div>
+        <div class="notice">Prøv kodingene på bilen under. For å kode bilen: bruk kodelisten i BimmerCode, eller «Ekte koding i bilen» nederst (backup → lær → kod).</div>
       </div>
 
       <div class="card car-stage">
@@ -261,6 +261,36 @@
         <div class="label">Kodeliste for BimmerCode</div>
         <div id="codePlan"></div>
         <button class="btn ghost block" id="copyPlanBtn" style="margin-top:12px">Kopier kodelisten</button>
+      </div>
+
+      <div class="card real-coding" id="realCoding">
+        <div class="label">Ekte koding i bilen (beta)</div>
+        <div class="notice warn">Steg 1 og 2 leser bare. Steg 3 <strong>skriver til bilen</strong>. Dette er ikke prøvd på en ekte bil ennå. Start med noe ufarlig, f.eks. komfortblink. Motor av, tenning på, batterilader tilkoblet.</div>
+
+        <h3 class="step-h"><span>1</span>Backup av kodingen</h3>
+        <p class="muted small">Leser kodingen i lys (FRM), instrumenter (KOMBI), karosseri (JBE), radio/navigasjon og klima. Bare lesing – helt ufarlig.</p>
+        <button class="btn block" id="backupBtn">Ta backup av kodingen</button>
+        <div class="progress" id="backupProgress" hidden><span></span></div>
+        <ul class="backup-list" id="backupList"></ul>
+
+        <h3 class="step-h"><span>2</span>Lær en koding</h3>
+        <ol class="small muted learn-steps">
+          <li>Ta backup (steg 1).</li>
+          <li>Endre <strong>én</strong> koding i BimmerCode.</li>
+          <li>Ta backup igjen.</li>
+          <li>Velg kodingen og de to backupene under, og trykk «Sammenlign».</li>
+        </ol>
+        <label class="field">Koding<select id="learnOption"></select></label>
+        <label class="field">Før endringen<select id="learnBefore"></select></label>
+        <label class="field">Etter endringen<select id="learnAfter"></select></label>
+        <button class="btn ghost block" id="learnBtn">Sammenlign</button>
+        <button class="btn ghost block" id="simExternalBtn" hidden>Simulator: lat som BimmerCode endret valgt koding</button>
+        <div id="learnResult"></div>
+
+        <h3 class="step-h"><span>3</span>Kod bilen</h3>
+        <label class="check-row"><input type="checkbox" id="codingRiskOk"> <span>Jeg forstår at appen skriver til bilen og at jeg tar risikoen. Motoren er av, tenningen er på, og batterilader er tilkoblet.</span></label>
+        <ul class="learned-list" id="learnedList"></ul>
+        <pre class="coding-log" id="codingLog" hidden></pre>
       </div>
 
       <div class="card blocked-card">
@@ -333,13 +363,13 @@
 
       <div class="card">
         <h2>Sikkerhet</h2>
-        <p class="muted">Appen leser bare data fra bilen. Den kan ikke kode, programmere eller endre innstillinger i styreenhetene. Det eneste den kan endre er å slette feilkoder – i motoren og i styreenhetene – og bare når du ber om det.</p>
+        <p class="muted">Appen leser data fra bilen. Den kan slette feilkoder (i motoren og i styreenhetene) og kode komfortfunksjoner i lys, instrumenter, karosseri, radio og klima – bare når du ber om det, og bare kodinger den har lært fra din egen bil (Koding → Ekte koding). Den koder aldri motor, girkasse, bremser, styring, airbag eller nøkkel/start (CAS), og den programmerer (flasher) aldri styreenheter.</p>
         <p class="muted">Ikke bruk appen mens du kjører. Parker først.</p>
       </div>
 
       <div class="card">
         <h2>Om appen</h2>
-        <p class="muted">Versjon 1.6. Fungerer med alle BMW-er med OBD-uttak (bensin fra ca. 2001, diesel fra ca. 2004). Skanning av alle styreenheter krever D-CAN (ca. 2007 og nyere). Feilkodeforklaringene er veiledende – ved alvorlige feil bør bilen sjekkes av et verksted.</p>
+        <p class="muted">Versjon 1.7. Fungerer med alle BMW-er med OBD-uttak (bensin fra ca. 2001, diesel fra ca. 2004). Skanning av alle styreenheter krever D-CAN (ca. 2007 og nyere). Feilkodeforklaringene er veiledende – ved alvorlige feil bør bilen sjekkes av et verksted.</p>
       </div>
     </section>
   </main>
@@ -395,14 +425,14 @@
       window.__errTimer = setTimeout(function () { t.hidden = true; }, 10000);
     }
   </script>
-  <script src="js/obd.js?v=1.6"></script>
-  <script src="js/dtc-database.js?v=1.6"></script>
-  <script src="js/datasources.js?v=1.6"></script>
-  <script src="js/carviz.js?v=1.6"></script>
-  <script src="js/car3d.js?v=1.6"></script>
-  <script src="js/car3d-gl.js?v=1.6"></script>
-  <script src="js/coding.js?v=1.6"></script>
-  <script src="js/guides.js?v=1.6"></script>
-  <script src="js/app.js?v=1.6"></script>
+  <script src="js/obd.js?v=1.7"></script>
+  <script src="js/dtc-database.js?v=1.7"></script>
+  <script src="js/datasources.js?v=1.7"></script>
+  <script src="js/carviz.js?v=1.7"></script>
+  <script src="js/car3d.js?v=1.7"></script>
+  <script src="js/car3d-gl.js?v=1.7"></script>
+  <script src="js/coding.js?v=1.7"></script>
+  <script src="js/guides.js?v=1.7"></script>
+  <script src="js/app.js?v=1.7"></script>
 </body>
 </html>

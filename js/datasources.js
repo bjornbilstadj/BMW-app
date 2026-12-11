@@ -17,8 +17,11 @@
  *   canScanModules()          -> true/false
  *   scanModules(adresser, onProgress, isCancelled) -> [{ addr, dtcs: [{code, status}] , error }]
  *   readBmwData(adresse, dids, onProgress) -> { responded, dids: { did: { bytes } | { error } }, dtcs }
+ *   readCoding(adresser, onProgress)        -> { modules: { addr: { ident, blocks: { "2101": [..] } } } }
+ *   writeCoding(addr, ident, blocks, onProgress) -> { changed, log[] }
+ *        blocks = [{ read: "2101", from: [..] | null, to: [..] }]
  *
- * SIKKERHET: kun lesing. Se toppen av js/obd.js.
+ * SIKKERHET: les toppen av js/obd.js. Skriving bare via writeCoding(), med mange sperrer.
  */
 (function () {
   "use strict";
@@ -157,6 +160,67 @@
       const left = (this.simModules && this.simModules[addr] || []).filter(d => d.status & 0x01);
       if (this.simModules) this.simModules[addr] = left;
       return { dtcs: left };
+    }
+
+    /* ----- Simulert koding (så alle tre stegene kan prøves uten bil) ----- */
+    _simCodingInit() {
+      if (this.simCoding) return;
+      const mk = (seed, n) => { const b = []; let x = seed; for (let i = 0; i < n - 1; i++) { x = (x * 73 + 41) & 0xFF; b.push(x); } b.push(b.reduce((a, v) => a ^ v, 0)); return b; };
+      this.simCoding = {
+        0x00: { ident: [0x0A, 0x31, 0x52, 0x04], blocks: { "2101": mk(3, 24), "2102": mk(9, 16) } },
+        0x60: { ident: [0x0B, 0x60, 0x17, 0x02], blocks: { "2101": mk(5, 32), "2102": mk(11, 24) } },
+        0x72: { ident: [0x0C, 0x72, 0x33, 0x01], blocks: { "2101": mk(7, 32), "2102": mk(13, 32), "2103": mk(17, 16) } }
+      };
+    }
+    _simFix(block) { block[block.length - 1] = block.slice(0, -1).reduce((a, v) => a ^ v, 0); }
+
+    // Bare i simulatoren: later som om BimmerCode endret én koding (snur én bit + kontrollsum)
+    simulateExternalCoding(optionId, module) {
+      this._simCodingInit();
+      const addr = /KOMBI/.test(module) ? 0x60 : /FRM/.test(module) ? 0x72 : 0x00;
+      const m = this.simCoding[addr], reqs = Object.keys(m.blocks);
+      let h = 0; for (const c of optionId) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+      const blk = m.blocks[reqs[h % reqs.length]];
+      blk[h % (blk.length - 1)] ^= 1 << (h % 8);
+      this._simFix(blk);
+      return addr;
+    }
+
+    async readCoding(addrs, onProgress) {
+      this._simCodingInit();
+      const out = { modules: {} };
+      for (let i = 0; i < addrs.length; i++) {
+        onProgress && onProgress(i + 1, addrs.length, addrs[i]);
+        await sleep(350);
+        const m = this.simCoding[addrs[i]];
+        if (m) out.modules[addrs[i]] = { ident: m.ident.slice(), blocks: Object.fromEntries(Object.entries(m.blocks).map(([k, v]) => [k, v.slice()])) };
+      }
+      return out;
+    }
+
+    async writeCoding(addr, ident, blocks, onProgress) {
+      const { canWriteCoding, sameBytes } = window.OBD;
+      if (!canWriteCoding(addr)) throw new Error("Blokkert: appen koder ikke denne styreenheten.");
+      this._simCodingInit();
+      if (this.state.engineOn) throw new Error("Motoren går. Slå av motoren (tenning på) før koding.");
+      const m = this.simCoding[addr];
+      if (!m) throw new Error("Styreenheten svarte ikke.");
+      if (ident && !sameBytes(ident, m.ident)) throw new Error("Styreenheten har en annen programvare enn i backupen. Ingenting er skrevet.");
+      const log = [], plan = [];
+      for (const b of blocks) {
+        const cur = m.blocks[b.read];
+        if (!cur) throw new Error("Fant ikke blokken " + b.read + ". Ingenting er skrevet.");
+        if (sameBytes(cur, b.to)) { log.push(b.read + ": er allerede riktig"); continue; }
+        if (b.from && !sameBytes(cur, b.from)) throw new Error("Kodingen i bilen er ikke slik appen forventet (endret siden backupen?). Ingenting er skrevet.");
+        plan.push(b);
+      }
+      for (let i = 0; i < plan.length; i++) {
+        onProgress && onProgress(i + 1, plan.length);
+        await sleep(600);
+        m.blocks[plan[i].read] = plan[i].to.slice();
+        log.push(plan[i].read + ": skrevet og kontrollest");
+      }
+      return { changed: plan.length, log };
     }
 
     // Simulert høyvoltsbatteri (omtrent som en i4 M50)
@@ -564,10 +628,14 @@
       }
     }
 
-    // Én forespørsel til én styreenhet. SIKKERHET: kun 0x19 (les feilkoder) og 0x22 (les data).
-    async _bmwRequest(addr, req, allowClear) {
-      const isClear = /^14[0-9A-F]*$/i.test(req) && allowClear && window.OBD.canClearModule(addr);
-      if (!isClear && !/^(19|22)[0-9A-F]*$/i.test(req)) throw new Error("Blokkert: appen sender bare lese- og slettekommandoer.");
+    // Én forespørsel til én styreenhet.
+    // SIKKERHET: lesing (0x19, 0x22, 0x1A, 0x21) er alltid lov. Sletting (0x14) bare med mode "clear"/true.
+    // Skriving av kodeblokk (0x3B, 0x2E) bare med mode "write" og bare i OBD.canWriteCoding()-styreenheter.
+    async _bmwRequest(addr, req, mode) {
+      const isRead = /^(19|22|1A|21)[0-9A-F]*$/i.test(req);
+      const isClear = /^14[0-9A-F]*$/i.test(req) && (mode === true || mode === "clear") && window.OBD.canClearModule(addr);
+      const isWrite = /^(3B|2E)[0-9A-F]+$/i.test(req) && mode === "write" && window.OBD.canWriteCoding(addr);
+      if (!isRead && !isClear && !isWrite) throw new Error("Blokkert: appen sender ikke denne kommandoen.");
       if (this._bmwAddr !== addr) {
         const a = hex2(addr);
         await this._cmd("ATCEA" + a);
@@ -630,6 +698,107 @@
         await sleep(1500);
         const again = await this._bmwRequest(addr, "19020C");
         return again ? this._parseDtcs(again) : { dtcs: [] };
+      });
+    }
+
+    /*
+     * KODING – steg 1: backup. Bare lesing (1A 80 identifikasjon, 21 xx kodeblokker).
+     */
+    readCoding(addrs, onProgress) {
+      return this._bmwSession(async () => {
+        const out = { modules: {} };
+        for (let i = 0; i < addrs.length; i++) {
+          const addr = addrs[i];
+          onProgress && onProgress(i + 1, addrs.length, addr);
+          const mod = { ident: null, blocks: {} };
+          for (const req of window.OBD.CODING_READ_REQS) {
+            const data = await this._readCodingBlock(addr, req);
+            if (!data) continue;
+            if (req === "1A80") mod.ident = data; else mod.blocks[req] = data;
+          }
+          if (mod.ident || Object.keys(mod.blocks).length) out.modules[addr] = mod;
+        }
+        return out;
+      });
+    }
+
+    async _readCodingBlock(addr, req) {
+      const res = await this._bmwRequest(addr, req);
+      if (!res) return null;
+      const sid = parseInt(req.slice(0, 2), 16) + 0x40;
+      const idLen = req.length / 2 - 1;                 // 1A80 → 1, 21xx → 1, 22xxxx → 2
+      const prefix = [sid]; for (let i = 0; i < idLen; i++) prefix.push(parseInt(req.substr(2 + i * 2, 2), 16));
+      const m = this._find(res, prefix);
+      return m ? m.slice(prefix.length) : null;
+    }
+
+    /*
+     * KODING – steg 3: skriv kodeblokker. Sperrer:
+     *  - bare styreenheter i OBD.CODING_WRITE_ADDRS (aldri motor/bremser/airbag/CAS)
+     *  - styreenhetens identifikasjon må være lik den i backupen
+     *  - blokken i bilen må være nøyaktig lik «from» (ellers skrives ingenting)
+     *  - «to» er alltid en blokk bilen selv har hatt (fra en backup), inkl. kontrollsum
+     *  - hver blokk leses tilbake; ved feil skrives den gamle blokken tilbake
+     */
+    writeCoding(addr, ident, blocks, onProgress) {
+      const { canWriteCoding, sameBytes, codingWriteReq } = window.OBD;
+      if (!canWriteCoding(addr)) return Promise.reject(new Error("Blokkert: appen koder ikke denne styreenheten."));
+      const hex = (arr) => arr.map(hex2).join("");
+      return this._bmwSession(async () => {
+        const log = [];
+        if (ident) {
+          const cur = await this._readCodingBlock(addr, "1A80");
+          if (!cur) throw new Error("Fikk ikke lest identifikasjonen til styreenheten. Ingenting er skrevet.");
+          if (!sameBytes(cur, ident)) throw new Error("Styreenheten har en annen programvare enn i backupen. Ingenting er skrevet.");
+        }
+        const plan = [];
+        for (const b of blocks) {
+          if (!codingWriteReq(b.read)) throw new Error("Ukjent blokk " + b.read + ". Ingenting er skrevet.");
+          const cur = await this._readCodingBlock(addr, b.read);
+          if (!cur) throw new Error("Fikk ikke lest blokken " + b.read + ". Ingenting er skrevet.");
+          if (sameBytes(cur, b.to)) { log.push(b.read + ": er allerede riktig"); continue; }
+          if (b.from && !sameBytes(cur, b.from)) throw new Error("Kodingen i bilen er ikke slik appen forventet (endret siden backupen?). Ingenting er skrevet.");
+          plan.push(Object.assign({ cur }, b));
+        }
+        if (!plan.length) return { changed: 0, log };
+
+        // Lange meldinger (over 6 byte) må deles opp – OBDLink (STN) gjør det med STCSEGT1
+        const seg = await this._cmd("STCSEGT1");
+        if (seg.includes("?")) throw new Error("Adapteren kan ikke sende lange meldinger (STCSEGT). Ingenting er skrevet.");
+        const written = [];
+        const writeBlock = async (read, data) => {
+          const w = codingWriteReq(read);
+          const res = await this._bmwRequest(addr, w + hex(data), "write");
+          if (res && this._find(res, [parseInt(w.slice(0, 2), 16) + 0x40])) return null;
+          const neg = res && this._find(res, [0x7F, parseInt(w.slice(0, 2), 16)]);
+          return neg ? "styreenheten avviste skrivingen (kode " + hex2(neg[2]) + ")" : "ingen svar på skrivingen";
+        };
+        const rollback = async () => {
+          for (const p of written.reverse()) {
+            const e = await writeBlock(p.read, p.cur);
+            log.push(p.read + (e ? ": KUNNE IKKE skrive tilbake (" + e + ")" : ": skrevet tilbake til det gamle"));
+          }
+        };
+        try {
+          for (let i = 0; i < plan.length; i++) {
+            const p = plan[i];
+            onProgress && onProgress(i + 1, plan.length);
+            const err = await writeBlock(p.read, p.to);
+            if (err) { log.push(p.read + ": " + err); await rollback(); throw Object.assign(new Error("Kodingen feilet: " + err + "."), { log }); }
+            written.push(p);
+            await sleep(300);
+            const back = await this._readCodingBlock(addr, p.read);
+            if (!sameBytes(back, p.to)) {
+              log.push(p.read + ": kontrollesingen viste feil verdi");
+              await rollback();
+              throw Object.assign(new Error("Kontrollesingen stemte ikke. Appen har prøvd å skrive tilbake det gamle."), { log });
+            }
+            log.push(p.read + ": skrevet og kontrollest");
+          }
+        } finally {
+          await this._cmd("STCSEGT0").catch(() => {});
+        }
+        return { changed: written.length, log };
       });
     }
 

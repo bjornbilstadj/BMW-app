@@ -69,6 +69,7 @@
     $("simEngineCard").hidden = !sim;
     $("simTools").hidden = !sim;
     $("obdBox").hidden = sim;
+    $("simExternalBtn").hidden = !sim;
     resetResults();
     if (sim) source.connect();
     else renderConnection({ state: "av", text: "Ikke tilkoblet" });
@@ -1098,6 +1099,218 @@
     copyText(["KODELISTE – " + CAR.name, "Før du starter: batterilader, backup i BimmerCode, én endring om gangen.", "",
       ...chosen.map((o, i) => `${i + 1}. ${o.title}\n   BimmerCode: ${o.module} → «${o.search}»${o.needs ? "\n   " + o.needs : ""}`)].join("\n"));
   });
+
+  /* ---------------------------------------------------------------
+   * EKTE KODING (v1.7): 1 backup → 2 lær fra før/etter → 3 skriv
+   * Sperrene ligger i ObdSource.writeCoding() og OBD.canWriteCoding().
+   * ------------------------------------------------------------- */
+  const { CODING_WRITE_ADDRS, diffBackups, hex2: h2 } = window.OBD;
+  const loadJson = (k, d) => { try { return JSON.parse(store.get(k)) || d; } catch (e) { return d; } };
+  let backups = loadJson("codingBackups", []);
+  let patches = loadJson("codingPatches", {});
+  const saveBackups = () => store.set("codingBackups", JSON.stringify(backups));
+  const savePatches = () => store.set("codingPatches", JSON.stringify(patches));
+  const fmtTime = (t) => new Date(t).toLocaleString("nb-NO", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const hexStr = (a) => (a || []).map(h2).join(" ");
+  const bin8 = (n) => n === undefined ? "–" : n.toString(2).padStart(8, "0");
+  let pendingLearn = null;
+
+  function codingLog(lines) {
+    const el = $("codingLog");
+    el.hidden = !lines;
+    el.textContent = lines ? lines.join("\n") : "";
+  }
+
+  // To trykk på knapper i lister (data-arm)
+  let armedKey = null, armTimer;
+  function secondTap(btn, text) {
+    const key = btn.dataset.arm;
+    if (armedKey !== key) {
+      armedKey = key;
+      const orig = btn.textContent;
+      btn.dataset.orig = orig;
+      btn.textContent = text;
+      clearTimeout(armTimer);
+      armTimer = setTimeout(() => { armedKey = null; btn.textContent = orig; }, 4000);
+      return false;
+    }
+    clearTimeout(armTimer); armedKey = null;
+    if (btn.dataset.orig) btn.textContent = btn.dataset.orig;
+    return true;
+  }
+
+  function renderRealCoding() {
+    $("simExternalBtn").hidden = source.kind !== "sim";
+    $("backupList").innerHTML = backups.length ? backups.slice().reverse().map(b => {
+      const mods = Object.keys(b.modules).map(a => moduleInfo(+a).short).join(", ");
+      return `<li><strong>${esc(b.name)}</strong> <span class="muted small">${esc(fmtTime(b.time))}${b.vin ? " · " + esc(b.vin) : ""}</span>
+        <div class="muted small">${esc(mods || "ingen styreenheter svarte")}</div>
+        <div class="row-btns">
+          <button class="btn ghost" data-bk-copy="${b.id}">Kopier</button>
+          <button class="btn ghost" data-arm="restore-${b.id}" data-bk-restore="${b.id}">Skriv tilbake</button>
+          <button class="btn ghost" data-arm="del-${b.id}" data-bk-del="${b.id}">Slett</button>
+        </div></li>`;
+    }).join("") : `<li class="muted small">Ingen backup ennå.</li>`;
+
+    const opts = (sel, list, keep) => { const v = sel.value; sel.innerHTML = list; if (keep && [...sel.options].some(o => o.value === v)) sel.value = v; };
+    opts($("learnOption"), CAR.options.map(o => `<option value="${o.id}">${esc(o.title)} (${esc(o.module)})</option>`).join(""), true);
+    const bl = backups.slice().reverse().map(b => `<option value="${b.id}">${esc(b.name)} – ${esc(fmtTime(b.time))}</option>`).join("") || `<option value="">Ingen backup</option>`;
+    opts($("learnBefore"), bl, true); opts($("learnAfter"), bl, true);
+    if (backups.length > 1 && $("learnBefore").value === $("learnAfter").value) {
+      $("learnAfter").value = backups[backups.length - 1].id; $("learnBefore").value = backups[backups.length - 2].id;
+    }
+
+    const learned = Object.values(patches);
+    $("learnedList").innerHTML = learned.length ? learned.map(p => `
+      <li><strong>${esc(p.title)}</strong>
+        <div class="muted small">${esc(moduleInfo(p.addr).short)} · ${p.blocks.length} blokk(er) · lært ${esc(fmtTime(p.time))}${p.vin ? " · " + esc(p.vin) : ""}</div>
+        <div class="row-btns">
+          <button class="btn" data-arm="on-${p.optionId}" data-pt-on="${p.optionId}">Kod inn</button>
+          <button class="btn ghost" data-arm="off-${p.optionId}" data-pt-off="${p.optionId}">Angre (tilbake til før)</button>
+          <button class="btn ghost" data-arm="forget-${p.optionId}" data-pt-forget="${p.optionId}">Glem</button>
+        </div></li>`).join("")
+      : `<li class="muted small">Ingen lærte kodinger ennå. Gjør steg 1 og 2 først.</li>`;
+  }
+
+  // Steg 1: backup
+  $("backupBtn").addEventListener("click", async () => {
+    if (needConnection()) return;
+    const bar = $("backupProgress");
+    bar.hidden = false;
+    try {
+      const res = await withSpinner($("backupBtn"), "Leser kodingen…", () => withPause(() =>
+        source.readCoding(CODING_WRITE_ADDRS, (i, n) => { bar.firstElementChild.style.width = Math.round(i / n * 100) + "%"; })));
+      const n = Object.keys(res.modules).length;
+      if (!n) { toast("Ingen styreenheter svarte med koding. Send meg gjerne en skjermdump.", 6000); return; }
+      const b = { id: String(Date.now()), name: "Backup " + (backups.length + 1), time: Date.now(), vin: (last.info && last.info.vin) || "", modules: res.modules };
+      backups.push(b);
+      if (backups.length > 20) backups = backups.slice(-20);
+      saveBackups();
+      renderRealCoding();
+      toast(`Backup lagret: ${n} styreenhet(er).`);
+    } catch (e) { toast(e.message, 6000); } finally { bar.hidden = true; }
+  });
+
+  $("backupList").addEventListener("click", async e => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    const find = (id) => backups.find(b => b.id === id);
+    if (btn.dataset.bkCopy) {
+      const b = find(btn.dataset.bkCopy);
+      copyText(["KODEBACKUP – " + b.name + " – " + new Date(b.time).toISOString() + (b.vin ? " – " + b.vin : ""),
+        ...Object.entries(b.modules).flatMap(([a, m]) => [moduleInfo(+a).short + " (0x" + h2(+a) + ")  ident: " + hexStr(m.ident),
+          ...Object.entries(m.blocks).map(([r, d]) => "  " + r + ": " + hexStr(d))])].join("\n"));
+    }
+    if (btn.dataset.bkDel) {
+      if (!secondTap(btn, "Trykk igjen for å slette")) return;
+      backups = backups.filter(b => b.id !== btn.dataset.bkDel); saveBackups(); renderRealCoding();
+    }
+    if (btn.dataset.bkRestore) {
+      if (!secondTap(btn, "Trykk igjen for å skrive tilbake")) return;
+      const b = find(btn.dataset.bkRestore);
+      const jobs = Object.entries(b.modules).filter(([a]) => window.OBD.canWriteCoding(+a)).map(([a, m]) => ({
+        addr: +a, ident: m.ident, blocks: Object.entries(m.blocks).map(([read, d]) => ({ read, from: null, to: d }))
+      }));
+      await runWrite(btn, jobs, "Backupen er skrevet tilbake");
+    }
+  });
+
+  // Steg 2: lær
+  $("simExternalBtn").addEventListener("click", () => {
+    if (source.kind !== "sim") return;
+    const o = CAR.options.find(x => x.id === $("learnOption").value);
+    source.simulateExternalCoding(o.id, o.module);
+    toast(`Simulert: «${o.title}» er endret i bilen. Ta en ny backup.`);
+  });
+
+  $("learnBtn").addEventListener("click", () => {
+    const before = backups.find(b => b.id === $("learnBefore").value);
+    const after = backups.find(b => b.id === $("learnAfter").value);
+    const o = CAR.options.find(x => x.id === $("learnOption").value);
+    const box = (cls, html) => { $("learnResult").innerHTML = `<div class="diff-box ${cls}">${html}</div>`; };
+    pendingLearn = null;
+    if (!before || !after) return box("bad", "Du trenger to backuper: én før og én etter endringen.");
+    if (before.id === after.id) return box("bad", "Velg to forskjellige backuper.");
+    if (before.time > after.time) return box("bad", "«Før» må være den eldste backupen.");
+    if (before.vin && after.vin && before.vin !== after.vin) return box("bad", "Backupene er fra to forskjellige biler.");
+    const d = diffBackups(before, after);
+    if (!d.length) return box("bad", "Fant ingen endring. Sjekk at du endret kodingen i BimmerCode mellom de to backupene.");
+    if (d.length > 1) return box("bad", "Endringer i flere styreenheter (" + d.map(x => moduleInfo(x.addr).short).join(", ") + "). Gjør én endring om gangen og prøv igjen.");
+    const m = d[0], nBytes = m.changes.reduce((n, c) => n + c.bytes.length, 0);
+    const detail = m.changes.map(c => `<div><strong>Blokk ${esc(c.read)}</strong>${c.bytes.map(x =>
+      `<div><code>byte ${x.i}: ${h2(x.old ?? 0)} → ${h2(x.new ?? 0)}  (${bin8(x.old)} → ${bin8(x.new)})</code></div>`).join("")}</div>`).join("");
+    const head = `<p><strong>${esc(moduleInfo(m.addr).short)}</strong>: ${nBytes} byte endret i ${m.changes.length} blokk(er). Den siste endrede byten i en blokk er ofte kontrollsummen.</p>${detail}`;
+    if (!window.OBD.canWriteCoding(m.addr)) return box("bad", head + "<p>Denne styreenheten kodes ikke fra appen (sikkerhet). Bruk BimmerCode.</p>");
+    if (!m.sameIdent) return box("bad", head + "<p>Programvaren i styreenheten endret seg mellom backupene. Kan ikke brukes.</p>");
+    if (m.changes.some(c => !c.sameLength)) return box("bad", head + "<p>Blokkene har ulik lengde. Kan ikke brukes.</p>");
+    if (nBytes > 8) return box("bad", head + "<p>For mange endringer for én koding. Gjør én endring om gangen.</p>");
+    pendingLearn = { optionId: o.id, title: o.title, addr: m.addr, ident: m.ident, vin: after.vin || before.vin || "",
+      time: Date.now(), blocks: m.changes.map(c => ({ read: c.read, before: c.before, after: c.after })) };
+    box("", head + `<button class="btn block" id="saveLearnBtn" style="margin-top:10px">Lagre som «${esc(o.title)}»</button>`);
+  });
+
+  $("learnResult").addEventListener("click", e => {
+    if (!e.target.closest("#saveLearnBtn") || !pendingLearn) return;
+    patches[pendingLearn.optionId] = pendingLearn; savePatches();
+    toast(`«${pendingLearn.title}» er lært. Nå kan du kode den i steg 3.`, 5000);
+    pendingLearn = null; $("learnResult").innerHTML = ""; renderRealCoding();
+  });
+
+  // Steg 3: skriv
+  async function preWriteChecks() {
+    if (needConnection()) return false;
+    if (!$("codingRiskOk").checked) { toast("Kryss av for at du forstår risikoen (steg 3) først.", 5000); return false; }
+    if (source.kind === "obd") {
+      const v = await source.readVoltage().catch(() => null);
+      if (v && v < 12.2) { toast(`Batterispenningen er ${v.toFixed(1)} V. Koble til batterilader før koding (minst 12,2 V).`, 7000); return false; }
+      const rpm = (await source.readPids([0x0C]).catch(() => ({})))[0x0C];
+      if (rpm > 0) { toast("Motoren går. Slå av motoren (tenning på) før koding.", 6000); return false; }
+    }
+    return true;
+  }
+
+  async function runWrite(btn, jobs, okText) {
+    if (!jobs.length) return toast("Ingenting å skrive.");
+    codingLog(null);
+    try {
+      const lines = [];
+      await withSpinner(btn, "Koder… ikke slå av tenningen", () => withPause(async () => {
+        if (!(await preWriteChecks())) throw Object.assign(new Error(""), { silent: true });
+        for (const j of jobs) {
+          lines.push(moduleInfo(j.addr).short + ":");
+          const r = await source.writeCoding(j.addr, j.ident, j.blocks);
+          r.log.forEach(l => lines.push("  " + l));
+        }
+      }));
+      lines.push("", "Ferdig. Slå tenningen av, vent 30 sekunder, og slå den på igjen.");
+      codingLog(lines);
+      toast(okText + ". Slå tenningen av og på.", 7000);
+    } catch (e) {
+      if (e.silent) return;
+      codingLog(["FEIL: " + e.message, ...(e.log || [])]);
+      toast(e.message, 8000);
+    }
+  }
+
+  $("learnedList").addEventListener("click", async e => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    const id = btn.dataset.ptOn || btn.dataset.ptOff || btn.dataset.ptForget;
+    const p = patches[id];
+    if (!p) return;
+    if (btn.dataset.ptForget) {
+      if (!secondTap(btn, "Trykk igjen for å glemme")) return;
+      delete patches[id]; savePatches(); renderRealCoding(); return;
+    }
+    const on = !!btn.dataset.ptOn;
+    if (!secondTap(btn, on ? "Trykk igjen for å kode bilen" : "Trykk igjen for å angre")) return;
+    const vin = last.info && last.info.vin;
+    if (p.vin && vin && p.vin !== vin) return toast("Denne kodingen ble lært på en annen bil (" + p.vin + ").", 6000);
+    const blocks = p.blocks.map(b => on ? { read: b.read, from: b.before, to: b.after } : { read: b.read, from: b.after, to: b.before });
+    await runWrite(btn, [{ addr: p.addr, ident: p.ident, blocks }], on ? `«${p.title}» er kodet` : `«${p.title}» er angret`);
+  });
+
+  renderRealCoding();
 
   renderCoding(); drawAll(); setViewMode(viewMode);
 
