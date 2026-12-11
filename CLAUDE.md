@@ -43,3 +43,6 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 2. Explanations for BMW module fault codes (6-hex-digit codes).
 3. Verify the HV battery test on the real i4 (see below) and adjust DIDs/scaling from the raw data the owner sends.
 4. Later maybe: wrap as a native iOS app with Capacitor.
+
+## Releases
+- CSS/JS are loaded with `?v=<version>` in `index.html` to defeat GitHub Pages/browser caching (max-age 10 min). **Bump the `?v=` on every change**, together with the version text in Innstillinger → Om appen.
