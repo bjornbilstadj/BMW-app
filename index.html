@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0a0d12">
   <title>BMW Diagnose</title>
   <meta name="claude:search" content="Mobiltilpasset OBD2-diagnoseapp for BMW-biler med OBD-uttak. Kobler til OBDLink CX via Bluetooth eller kjører med simulator. Viser målere, live-data, feilkoder (lagrede, ventende og permanente), fryseramme, beredskapstester, VIN og skanner BMW-styreenheter. Mørkt, bilinspirert design med bunnmeny.">
-  <link rel="stylesheet" href="css/style.css?v=1.1.1">
+  <link rel="stylesheet" href="css/style.css?v=1.2">
 </head>
 <body>
   <div class="stripe" aria-hidden="true"><span></span><span></span><span></span></div>
@@ -119,6 +119,7 @@
       <p class="footnote" id="moduleNote" hidden>BMW-koder vises som seks tegn (samme format som i ISTA). Appen har ikke forklaringer på disse ennå – søk på koden og modellen din på nett.</p>
 
       <a class="btn ghost block" href="#lookup">Slå opp en feilkode</a>
+      <a class="btn ghost block" href="#veiledninger">Veiledninger for vanlige feil</a>
 
       <div class="card sim-tools" id="simTools">
         <div class="label">Testverktøy for simulator</div>
@@ -215,6 +216,60 @@
       </div>
     </section>
 
+    <!-- ============ KODING ============ -->
+    <section class="view" id="view-koding" data-view="koding" hidden>
+      <div class="card">
+        <h2>Koding</h2>
+        <p class="muted" id="codingCar"></p>
+        <div class="notice">Simulator: se hva kodingene gjør på bilen under. Appen sender <strong>ingen</strong> koding til bilen – bruk kodelisten nederst i BimmerCode.</div>
+      </div>
+
+      <div class="card car-stage">
+        <div class="car-chips" id="carChips"></div>
+        <div class="car-wrap" id="carViz"></div>
+        <div class="cluster-wrap" id="clusterViz"></div>
+        <p class="sim-log" id="simLog" aria-live="polite">Trykk på knappene for å bruke bilen.</p>
+        <div class="sim-buttons" id="simButtons">
+          <button class="btn ghost" data-sim="lock">Lås</button>
+          <button class="btn ghost" data-sim="unlock">Lås opp</button>
+          <button class="btn ghost" data-sim="start">Start / stopp</button>
+          <button class="btn ghost" data-sim="drive">Kjør / stans</button>
+          <button class="btn ghost" data-sim="blink">Blinklys</button>
+          <button class="btn ghost" data-sim="windows">Åpne vinduer</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="group-head"><span class="label">Kodemuligheter</span><span class="muted small">Slå på en koding for å prøve den på bilen over. Det du slår på, havner i kodelisten.</span></div>
+        <ul class="code-list" id="codeList"></ul>
+      </div>
+
+      <div class="card">
+        <div class="label">Kodeliste for BimmerCode</div>
+        <div id="codePlan"></div>
+        <button class="btn ghost block" id="copyPlanBtn" style="margin-top:12px">Kopier kodelisten</button>
+      </div>
+
+      <div class="card blocked-card">
+        <div class="label">Ikke tilgjengelig i appen</div>
+        <ul class="blocked-list" id="blockedList"></ul>
+      </div>
+    </section>
+
+    <!-- ============ VEILEDNINGER ============ -->
+    <section class="view" id="view-veiledninger" data-view="veiledninger" data-tab-parent="dtc" hidden>
+      <div class="card">
+        <h2>Veiledninger</h2>
+        <p class="muted">Steg for steg med tegninger. Les hele veiledningen før du begynner, og jobb bare når bilen står parkert.</p>
+      </div>
+      <ul class="guide-list" id="guideList"></ul>
+    </section>
+
+    <section class="view" id="view-guide" data-view="guide" data-tab-parent="dtc" hidden>
+      <div id="guideBody"></div>
+      <a class="btn ghost block" href="#veiledninger">Alle veiledninger</a>
+    </section>
+
     <!-- ============ OPPSLAG ============ -->
     <section class="view" id="view-lookup" data-view="lookup" data-tab-parent="dtc" hidden>
       <div class="card">
@@ -271,7 +326,7 @@
 
       <div class="card">
         <h2>Om appen</h2>
-        <p class="muted">Versjon 1.1.1. Fungerer med alle BMW-er med OBD-uttak (bensin fra ca. 2001, diesel fra ca. 2004). Skanning av alle styreenheter krever D-CAN (ca. 2007 og nyere). Feilkodeforklaringene er veiledende – ved alvorlige feil bør bilen sjekkes av et verksted.</p>
+        <p class="muted">Versjon 1.2. Fungerer med alle BMW-er med OBD-uttak (bensin fra ca. 2001, diesel fra ca. 2004). Skanning av alle styreenheter krever D-CAN (ca. 2007 og nyere). Feilkodeforklaringene er veiledende – ved alvorlige feil bør bilen sjekkes av et verksted.</p>
       </div>
     </section>
   </main>
@@ -294,9 +349,13 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15l2-6h12l2 6v3H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="8" cy="18" r="1.6" fill="currentColor"/><circle cx="16" cy="18" r="1.6" fill="currentColor"/></svg>
       <span>Bilinfo</span>
     </a>
+    <a href="#koding" data-tab="koding">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Koding</span>
+    </a>
     <a href="#innstillinger" data-tab="innstillinger">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-      <span>Innstillinger</span>
+      <span>Oppsett</span>
     </a>
   </nav>
 
@@ -323,9 +382,12 @@
       window.__errTimer = setTimeout(function () { t.hidden = true; }, 10000);
     }
   </script>
-  <script src="js/obd.js?v=1.1.1"></script>
-  <script src="js/dtc-database.js?v=1.1.1"></script>
-  <script src="js/datasources.js?v=1.1.1"></script>
-  <script src="js/app.js?v=1.1.1"></script>
+  <script src="js/obd.js?v=1.2"></script>
+  <script src="js/dtc-database.js?v=1.2"></script>
+  <script src="js/datasources.js?v=1.2"></script>
+  <script src="js/carviz.js?v=1.2"></script>
+  <script src="js/coding.js?v=1.2"></script>
+  <script src="js/guides.js?v=1.2"></script>
+  <script src="js/app.js?v=1.2"></script>
 </body>
 </html>

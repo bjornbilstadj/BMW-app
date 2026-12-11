@@ -496,7 +496,7 @@
       return `<li class="module ${n ? "has-faults" : ""}">
         <div class="module-head"><span class="module-short">${esc(info.short)}</span>
         <span class="dtc-main"><div class="dtc-title">${esc(info.name)}</div><div class="dtc-system">Adresse 0x${hex2(m.addr)}</div></span>${state}</div>
-        ${codes}</li>`;
+        ${codes}${n && m.addr === 0x01 ? `<a class="module-guide" href="#guide-sbe">Airbaglampe? Se veiledning for setesensor ›</a>` : ""}</li>`;
     }).join("") || `<li class="card muted">Ingen styreenheter svarte.</li>`;
   }
 
@@ -835,6 +835,194 @@
     }
   }
 
+
+  /* ---------------------------------------------------------------
+   * KODING (simulator + kodeliste for BimmerCode)
+   * Appen sender ingen koding til bilen.
+   * ------------------------------------------------------------- */
+  const CAR = window.CODING.cars.e90;
+  const drawCar = CarViz.createCar($("carViz"));
+  const drawCluster = CarViz.createCluster($("clusterViz"));
+  const enabled = new Set(store.get("codingOn").split(",").filter(Boolean));
+  const on = (id) => enabled.has(id);
+  const cs = { locked: true, mirrorsFolded: false, windows: 0, angelEyes: 0, lowBeam: false, tail: false,
+    indicatorLeft: false, indicatorRight: false, ignition: false, speed: 0, rpm: 0, lcd: "" };
+  let driving = false, animBusy = false;
+  $("codingCar").textContent = CAR.name;
+
+  function drawAll() {
+    cs.lcd = !cs.ignition ? "" : on("digitalSpeed") ? `${Math.round(cs.speed)} km/t` : "84 213 km";
+    drawCar(cs); drawCluster(cs);
+    const chips = [
+      [cs.locked ? "Låst" : "Ulåst", cs.locked ? "ok" : "warn"],
+      [cs.ignition ? "Tenning på" : "Tenning av", cs.ignition ? "ok" : ""],
+      [cs.windows ? "Vinduer åpne" : "Vinduer lukket", cs.windows ? "warn" : ""],
+      [cs.mirrorsFolded ? "Speil inne" : "Speil ute", ""],
+      [Math.round(cs.speed) + " km/t", ""]
+    ];
+    $("carChips").innerHTML = chips.map(([t, c]) => `<span class="chip ${c}">${t}</span>`).join("");
+  }
+  const simLog = (msg) => { $("simLog").textContent = msg; };
+
+  async function flash(times, left, right) {
+    for (let i = 0; i < times; i++) {
+      cs.indicatorLeft = left; cs.indicatorRight = right; drawAll(); await sleep(380);
+      cs.indicatorLeft = cs.indicatorRight = false; drawAll(); await sleep(320);
+    }
+  }
+  async function animate(key, to, ms) {
+    const from = cs[key], steps = Math.max(1, Math.round(ms / 50));
+    for (let i = 1; i <= steps; i++) { cs[key] = from + (to - from) * i / steps; drawAll(); await sleep(50); }
+  }
+
+  const SIM = {
+    async lock() {
+      if (cs.ignition) return simLog("Slå av tenningen før du låser.");
+      if (cs.locked) return simLog("Bilen er allerede låst.");
+      const msg = ["Bilen er låst."];
+      cs.locked = true; drawAll();
+      if (on("mirrorFold")) { cs.mirrorsFolded = true; msg.push("Speilene felles inn."); }
+      if (on("flashLock")) { msg.push("1 bekreftelsesblink."); simLog(msg.join(" ")); await flash(1, true, true); }
+      if (cs.windows > 0) {
+        if (on("comfortClose")) { msg.push("Vinduene lukkes (komfortlukking)."); simLog(msg.join(" ")); await animate("windows", 0, 1500); }
+        else msg.push("Vinduene står åpne – uten koding må de lukkes med nøkkelen i tenningen.");
+      }
+      if (on("followMe")) {
+        msg.push("Lysene står på en stund (følg meg hjem).");
+        simLog(msg.join(" ")); cs.lowBeam = true; cs.tail = true; drawAll(); await sleep(3500);
+        cs.lowBeam = false; cs.tail = false;
+      }
+      simLog(msg.join(" ")); drawAll();
+    },
+    async unlock() {
+      if (!cs.locked) return simLog("Bilen er allerede låst opp.");
+      cs.locked = false; cs.mirrorsFolded = false; drawAll();
+      const msg = [on("unlockAll") ? "Alle dører er låst opp." : "Bare førerdøren er låst opp (trykk en gang til for resten)."];
+      if (on("flashLock")) { msg.push("2 bekreftelsesblink."); simLog(msg.join(" ")); await flash(2, true, true); }
+      simLog(msg.join(" "));
+    },
+    async start() {
+      if (cs.ignition) {
+        driving = false;
+        Object.assign(cs, { ignition: false, angelEyes: 0, lowBeam: false, tail: false, rpm: 0, speed: 0 });
+        drawAll(); return simLog("Motoren er stoppet.");
+      }
+      if (cs.locked) return simLog("Lås opp bilen først.");
+      cs.ignition = true; cs.tail = true;
+      if (on("angelDrl")) { cs.angelEyes = 1; cs.lowBeam = false; } else { cs.angelEyes = 0.5; cs.lowBeam = true; }
+      const msg = ["Motoren går.", on("angelDrl") ? "Englelysene er kjørelys." : "Nærlyset er kjørelys."];
+      if (on("digitalSpeed")) msg.push("Displayet viser farten digitalt.");
+      simLog(msg.join(" ")); drawAll();
+      if (on("needleSweep")) {
+        simLog(msg.join(" ") + " Nålesveip!");
+        cs.rpm = 7000; cs.speed = 260; drawAll(); await sleep(650);
+        cs.rpm = 0; cs.speed = 0; drawAll(); await sleep(500);
+      }
+      cs.rpm = 780; drawAll();
+    },
+    async drive() {
+      if (!cs.ignition) return simLog("Start bilen først.");
+      if (driving) {
+        driving = false; simLog("Bilen bremser ned.");
+        await Promise.all([animate("speed", 0, 1500), animate("rpm", 780, 1500)]);
+        return simLog("Bilen står stille.");
+      }
+      driving = true;
+      simLog("Bilen kjører…");
+      for (let v = cs.speed; v <= 50 && driving; v += 2) {
+        cs.speed = v; cs.rpm = 900 + v * 30; drawAll();
+        if (v >= 16 && !cs.locked && on("autoLock")) { cs.locked = true; drawAll(); simLog("Dørene låste seg automatisk ved 15 km/t."); }
+        await sleep(80);
+      }
+      if (driving && !cs.locked) simLog("Bilen kjører i 50 km/t. Dørene er ulåst (ingen automatisk låsing).");
+      else if (driving) simLog("Bilen kjører i 50 km/t med låste dører.");
+    },
+    async blink() {
+      if (!cs.ignition) return simLog("Slå på tenningen først.");
+      const n = on("comfortBlink5") ? 5 : 3;
+      simLog(`Lett trykk på blinkhendelen: ${n} blink.`);
+      await flash(n, true, false);
+    },
+    async windows() {
+      if (cs.windows) return simLog("Vinduene er allerede åpne.");
+      await animate("windows", 1, 800);
+      simLog("Vinduene er åpne. Lås bilen for å se om de lukkes.");
+    }
+  };
+
+  $("simButtons").addEventListener("click", async e => {
+    const b = e.target.closest("[data-sim]");
+    if (!b || animBusy) return;
+    animBusy = true;
+    document.querySelectorAll("#simButtons .btn").forEach(x => { x.disabled = true; });
+    try { await SIM[b.dataset.sim](); } finally {
+      animBusy = false;
+      document.querySelectorAll("#simButtons .btn").forEach(x => { x.disabled = false; });
+    }
+    // Kjøring kan stanses mens den pågår
+  });
+
+  function renderCoding() {
+    $("codeList").innerHTML = CAR.options.map(o => `
+      <li class="code-item ${on(o.id) ? "on" : ""}">
+        <div class="code-top">
+          <div class="dtc-main"><div class="dtc-title">${esc(o.title)}</div><div class="dtc-system"><span class="tag">${esc(o.module)}</span></div></div>
+          <label class="switch" aria-label="${esc(o.title)}"><input type="checkbox" data-code="${o.id}" ${on(o.id) ? "checked" : ""}><span></span></label>
+        </div>
+        <p>${esc(o.desc)}</p>
+        ${o.needs ? `<p class="needs">${esc(o.needs)}</p>` : ""}
+        ${o.note ? `<p class="needs">${esc(o.note)}</p>` : ""}
+      </li>`).join("");
+    const chosen = CAR.options.filter(o => on(o.id));
+    $("codePlan").innerHTML = chosen.length
+      ? `<ol class="plan-list">${chosen.map(o => `<li>${esc(o.title)}<small>BimmerCode: ${esc(o.module)} → se etter «${esc(o.search)}»</small></li>`).join("")}</ol>
+         <p class="muted small" style="margin-top:10px">Før du koder: koble til batterilader, ta backup i BimmerCode, og gjør én endring om gangen.</p>`
+      : `<p class="muted">Ingen kodinger valgt ennå.</p>`;
+    $("blockedList").innerHTML = CAR.blocked.map(b => `<li><strong>${esc(b.title)}</strong><small>${esc(b.why)}</small>${b.guide ? `<a href="#guide-${b.guide}">Se veiledning for å fikse feilen i stedet ›</a>` : ""}</li>`).join("");
+  }
+
+  $("codeList").addEventListener("change", e => {
+    const id = e.target.dataset.code;
+    if (!id) return;
+    if (e.target.checked) enabled.add(id); else enabled.delete(id);
+    store.set("codingOn", [...enabled].join(","));
+    renderCoding(); drawAll();
+    const o = CAR.options.find(x => x.id === id);
+    simLog(e.target.checked ? `«${o.title}» er slått på i simulatoren. Prøv knappene over.` : `«${o.title}» er slått av.`);
+  });
+
+  $("copyPlanBtn").addEventListener("click", () => {
+    const chosen = CAR.options.filter(o => on(o.id));
+    if (!chosen.length) return toast("Slå på minst én koding først.");
+    copyText(["KODELISTE – " + CAR.name, "Før du starter: batterilader, backup i BimmerCode, én endring om gangen.", "",
+      ...chosen.map((o, i) => `${i + 1}. ${o.title}\n   BimmerCode: ${o.module} → «${o.search}»${o.needs ? "\n   " + o.needs : ""}`)].join("\n"));
+  });
+
+  renderCoding(); drawAll();
+
+  /* ---------------------------------------------------------------
+   * VEILEDNINGER
+   * ------------------------------------------------------------- */
+  const GUIDES = window.GUIDES;
+  $("guideList").innerHTML = Object.keys(GUIDES).map(id => `<li><a class="card" href="#guide-${id}">
+    <div><strong>${esc(GUIDES[id].title)}</strong><span class="muted small">${esc(GUIDES[id].car)}</span></div><span class="chev">›</span></a></li>`).join("");
+
+  function renderGuide(id) {
+    const g = GUIDES[id];
+    if (!g) { $("guideBody").innerHTML = `<div class="card muted">Fant ikke veiledningen.</div>`; return; }
+    $("guideBody").innerHTML = `
+      <div class="card"><h2>${esc(g.title)}</h2><p class="muted small">${esc(g.car)}</p><p style="margin:10px 0 0">${esc(g.intro)}</p></div>
+      <div class="warn-box"><strong>Sikkerhet:</strong> ${esc(g.safety)}</div>
+      ${g.steps.map((st, i) => `<div class="card guide-step">
+        <div class="step-head"><span class="step-num">${i + 1}</span><h3>${esc(st.title)}</h3></div>
+        ${st.art ? GUIDE_ART(st.art) : ""}
+        <p>${esc(st.text)}</p>
+        ${st.link ? `<a class="btn ghost small" href="${st.link}">Åpne i appen</a>` : ""}
+      </div>`).join("")}
+      <div class="manual-box"><strong>Instruksjonsboken:</strong> ${esc(g.manual)}</div>`;
+  }
+  function GUIDE_ART(key) { return (window.GUIDES_ART || {})[key] || ""; }
+
   /* ---------------------------------------------------------------
    * OPPSLAG
    * ------------------------------------------------------------- */
@@ -897,7 +1085,8 @@
    * ------------------------------------------------------------- */
   let dtcReadOnce = false;
   function route() {
-    const name = (location.hash || "#dashboard").slice(1);
+    let name = (location.hash || "#dashboard").slice(1);
+    if (name.startsWith("guide-")) { renderGuide(name.slice(6)); name = "guide"; }
     const views = document.querySelectorAll(".view");
     let found = null;
     views.forEach(v => { const on = v.dataset.view === name; v.hidden = !on; if (on) found = v; });

@@ -16,6 +16,9 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 - `js/app.js` – gauges (SVG), polling loop (paused during diagnostics), views, DTC/module scan, live data, vehicle info, report.
 - `js/datasources.js` – `SimulatedSource` and `ObdSource` (Web Bluetooth → ELM327/OBDLink CX) with the same interface (documented at the top of the file).
 - `js/dtc-database.js` – DTC explanations in Norwegian + `explainDtcStructure()`.
+- `js/carviz.js` – drawn car (top view, E90 proportions) + mini instrument cluster, driven by `set(state)`.
+- `js/coding.js` – popular E90 coding options (simulation + BimmerCode checklist) and the blocked list.
+- `js/guides.js` – repair guides with own SVG drawings (`#veiledninger`, `#guide-<id>`).
 - `start.ps1` / `Start appen.bat` – local PowerShell web server for the Windows PC (localhost:8080).
 
 ## Hosting and testing
@@ -37,6 +40,11 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 - View `#batteri` (linked from Bilinfo). Reads SME (address 0x07) with UDS 0x22 only, via `ObdSource.readBmwData()`; `_bmwRequest()` rejects anything that is not 0x19/0x22.
 - DIDs and scaling come from OVMS `vehicle_bmwi3` (i3/Mini SE): 6335 SoH (uint32 %), DDBC SoC/max/min (/10), DD68 pack V (/100), DD69 current (-sint32/100), DDC0 temps (sint16/100), DDBF cell min/max (/1000), DFA0 cell state (cap /100 Ah, cell V /10000, temps /100).
 - **Not confirmed for G26 (i4).** Each value is range-checked in `decodeBattery()`; the raw bytes are shown and included in the copied report so they can be checked.
+
+## Coding tab (v1.2)
+- `#koding` is a **simulator and BimmerCode checklist only**. The app sends no coding to the car. The owner asked for real coding and accepted the risk; we agreed to start with read-only backup first, which is not built yet.
+- Never add options that disable safety systems (airbag/seat occupancy, brake pad wear, seat belt warning). They are listed as blocked with links to repair guides.
+- Owner's other car: E90-family 3-series, VIN WBAVU31090AE84089 (production date unknown → D-CAN or not is unknown).
 
 ## Roadmap
 1. Test v1.0 on the real cars (F20 and i4) and fix what the real adapter does differently.
