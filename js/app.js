@@ -1,14 +1,100 @@
 /* ===================================================================
- * 1-serie Diagnose – hovedlogikk
+ * BMW Diagnose – hovedlogikk
  * =================================================================== */
 (function () {
   "use strict";
 
   const $ = (id) => document.getElementById(id);
   const DB = window.DTC_DATABASE;
+  const { PIDS, PID_GROUPS, formatPid, udsStatusText, BMW_MODULES, moduleInfo, decodeVin, hex2 } = window.OBD;
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
-  // Velg datakilde. Senere: new ObdSource()
-  const source = new SimulatedSource();
+  const store = {
+    get: (k) => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } },
+    set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* lagring ikke tilgjengelig */ } }
+  };
+
+  /* ---------------------------------------------------------------
+   * DATAKILDE
+   * ------------------------------------------------------------- */
+  const sources = { sim: new SimulatedSource(), obd: new ObdSource() };
+  let source = sources.sim;
+  let connected = false;
+  let supported = [];
+  let currentView = "dashboard";
+
+  // Siste resultater (brukes også i rapporten)
+  const last = { dtcs: null, freeze: null, modules: null, status: null, info: null, voltage: null, values: {} };
+
+  Object.values(sources).forEach(s => s.onStatus(st => {
+    if (s !== source) return;
+    const wasConnected = connected;
+    connected = st.state === "tilkoblet";
+    renderConnection(st);
+    if (connected && !wasConnected) onConnected();
+    if (!connected && wasConnected) stopPolling();
+  }));
+
+  function renderConnection(st) {
+    const chip = $("connStatus");
+    chip.className = "conn " + st.state;
+    $("connText").textContent = source.kind === "sim" ? "Simulator"
+      : st.state === "tilkoblet" ? "Tilkoblet" : st.state === "kobler" ? "Kobler til…" : "Ikke tilkoblet";
+    $("obdState").textContent = st.text;
+    $("connectBtn").textContent = source.kind === "obd" && connected ? "Koble fra" : "Koble til";
+    $("connectBtn").disabled = st.state === "kobler";
+    $("connectCard").hidden = source.kind === "sim" || connected;
+    $("dashNote").textContent = source.kind === "sim" ? "Verdiene er simulerte. Ingen bil er tilkoblet."
+      : connected ? "Live-verdier fra bilen." : "Ikke tilkoblet.";
+    renderConnKv();
+  }
+
+  async function onConnected() {
+    supported = await source.getSupportedPids();
+    renderLive();
+    startPolling();
+  }
+
+  function setSource(kind) {
+    if (source.kind === kind) return;
+    stopPolling();
+    if (connected) source.disconnect();
+    connected = false;
+    source = sources[kind];
+    store.set("source", kind);
+    document.querySelectorAll('input[name="source"]').forEach(r => { r.checked = r.value === kind; });
+    const sim = kind === "sim";
+    $("simEngineCard").hidden = !sim;
+    $("simTools").hidden = !sim;
+    $("obdBox").hidden = sim;
+    resetResults();
+    if (sim) source.connect();
+    else renderConnection({ state: "av", text: "Ikke tilkoblet" });
+  }
+
+  async function connectObd() {
+    if (source.kind !== "obd") return;
+    if (connected) { source.disconnect(); return; }
+    try {
+      await source.connect();
+      toast("Tilkoblet bilen");
+    } catch (e) {
+      toast(e.message, 6000);
+    }
+  }
+  document.addEventListener("click", e => {
+    if (e.target.closest('[data-action="connect"]')) connectObd();
+  });
+
+  document.querySelectorAll('input[name="source"]').forEach(r => r.addEventListener("change", () => {
+    if (r.checked) setSource(r.value);
+  }));
+
+  if (!navigator.bluetooth) {
+    $("btWarning").hidden = false;
+    $("btWarning").textContent = "Denne nettleseren har ikke Bluetooth-støtte. På iPhone: åpne appen i Bluefy. På PC og Android: bruk Chrome eller Edge.";
+  }
 
   /* ---------------------------------------------------------------
    * MÅLERE (SVG-buer)
@@ -28,7 +114,7 @@
       c.setAttribute("cx", CX); c.setAttribute("cy", CY); c.setAttribute("r", R);
       c.setAttribute("fill", "none");
       c.setAttribute("stroke-width", width);
-      c.setAttribute("stroke-linecap", cls === "zone" || cls.startsWith("zone") ? "butt" : "round");
+      c.setAttribute("stroke-linecap", cls.startsWith("zone") ? "butt" : "round");
       c.setAttribute("transform", `rotate(135 ${CX} ${CY})`);
       c.setAttribute("class", cls);
       c.setAttribute("stroke-dasharray", `${ARC * (end - start)} ${CIRC}`);
@@ -76,6 +162,13 @@
     const colors = { good: "var(--m-light)", cold: "var(--m-light)", warn: "var(--warn)", crit: "var(--crit)", off: "var(--text-3)" };
 
     return function update(v, ctx) {
+      if (v === null || v === undefined) {
+        valueArc.setAttribute("stroke-dasharray", `0 ${CIRC}`);
+        numEl.textContent = "–";
+        status.className = "status off";
+        statusText.textContent = ctx.connected ? "Ikke støttet" : "Ingen data";
+        return;
+      }
       valueArc.setAttribute("stroke-dasharray", `${ARC * frac(v)} ${CIRC}`);
       numEl.textContent = o.format(v);
       const st = o.status(v, ctx);
@@ -126,30 +219,96 @@
   });
 
   /* ---------------------------------------------------------------
+   * AVLESNING I BAKGRUNNEN
+   * ------------------------------------------------------------- */
+  let loopToken = 0, paused = 0, cycleRunning = false, runtime = 0, lastTs = performance.now();
+  let liveCursor = 0;
+
+  function startPolling() {
+    const token = ++loopToken;
+    (async () => {
+      let lastStatus = 0;
+      while (token === loopToken && connected) {
+        if (paused) { await sleep(150); continue; }
+        cycleRunning = true;
+        try {
+          if (currentView === "live") await pollLive();
+          else await pollCore();
+          if (Date.now() - lastStatus > 15000) {
+            lastStatus = Date.now();
+            const st = await source.readStatus().catch(() => null);
+            if (st) { last.status = st; renderStatusBadges(); }
+          }
+        } catch (e) { await sleep(500); }
+        cycleRunning = false;
+        await sleep(source.kind === "sim" ? 250 : 60);
+      }
+    })();
+  }
+  function stopPolling() { loopToken++; }
+
+  // Pause avlesningen mens vi gjør diagnose (adapteren kan bare gjøre én ting om gangen)
+  async function withPause(fn) {
+    paused++;
+    while (cycleRunning) await sleep(50);
+    try { return await fn(); } finally { paused--; }
+  }
+
+  const CORE = [0x0C, 0x05, 0x0D, 0x04, 0x1F];
+  async function pollCore() {
+    const want = source.kind === "sim" ? CORE : CORE.filter(p => supported.includes(p));
+    const vals = await source.readPids(want);
+    Object.assign(last.values, vals);
+    last.voltage = await source.readVoltage();
+    renderDashboard();
+  }
+
+  function favorites() { return store.get("favPids").split(",").filter(Boolean).map(Number); }
+
+  async function pollLive() {
+    const fav = favorites().filter(p => supported.includes(p));
+    const rest = supported.filter(p => PIDS[p] && !fav.includes(p));
+    const batch = rest.slice(liveCursor, liveCursor + 4);
+    liveCursor = liveCursor + 4 >= rest.length ? 0 : liveCursor + 4;
+    const vals = await source.readPids([...fav, ...batch]);
+    Object.assign(last.values, vals);
+    updateLiveValues(vals);
+  }
+
+  /* ---------------------------------------------------------------
    * DASHBOARD
    * ------------------------------------------------------------- */
-  let runtime = 0;
-  let lastTs = performance.now();
+  function renderDashboard() {
+    const v = last.values;
+    const sim = source.kind === "sim";
+    const rpm = v[0x0C];
+    const engineOn = sim ? source.state.engineOn : (rpm == null ? true : rpm > 300);
+    const ctx = { engineOn, connected };
 
-  source.onData(d => {
     const now = performance.now();
-    if (d.engineOn) runtime += (now - lastTs) / 1000;
+    if (engineOn) runtime += (now - lastTs) / 1000;
     lastTs = now;
 
-    gRpm(d.rpm, d);
-    gTemp(d.coolant, d);
-    gVolt(d.voltage, d);
+    gRpm(rpm, ctx);
+    gTemp(v[0x05], ctx);
+    gVolt(last.voltage, ctx);
 
-    $("statSpeed").textContent = d.speed;
-    $("statLoad").textContent = d.engineOn ? d.load : 0;
-    const m = Math.floor(runtime / 60), s = Math.floor(runtime % 60);
+    $("statSpeed").textContent = v[0x0D] == null ? "–" : Math.round(v[0x0D]);
+    $("statLoad").textContent = v[0x04] == null ? "–" : (engineOn ? Math.round(v[0x04]) : 0);
+    const secs = v[0x1F] != null && !sim ? v[0x1F] : runtime;
+    const m = Math.floor(secs / 60), s = Math.floor(secs % 60);
     $("statRuntime").textContent = `${m}:${String(s).padStart(2, "0")}`;
+  }
 
-    $("milBanner").hidden = !d.milOn;
-    $("milText").textContent = d.dtcCount === 1 ? "1 lagret feilkode" : `${d.dtcCount} lagrede feilkoder`;
-    $("tabBadge").hidden = d.dtcCount === 0;
-    $("tabBadge").textContent = d.dtcCount;
-  });
+  function renderStatusBadges() {
+    const st = last.status;
+    const n = st ? st.dtcCount : 0;
+    $("milBanner").hidden = !(st && st.mil);
+    $("milText").textContent = n === 1 ? "1 lagret feilkode" : `${n} lagrede feilkoder`;
+    $("tabBadge").hidden = n === 0;
+    $("tabBadge").textContent = n;
+    renderMonitors();
+  }
 
   const engineBtn = $("engineBtn");
   engineBtn.addEventListener("click", () => {
@@ -174,80 +333,180 @@
   });
 
   /* ---------------------------------------------------------------
-   * FEILKODER
+   * FEILKODER (OBD2)
    * ------------------------------------------------------------- */
-  function dtcItemHtml(code) {
+  function dtcItemHtml(code, tag) {
     const e = DB[code];
     const title = e ? e.title : "Ukjent kode";
     const system = e ? e.system : "Ikke i databasen";
     const sev = e ? e.severity : "ukjent";
-    return `<li><button class="dtc-item" data-code="${code}">
-      <span class="dtc-code">${code}</span>
-      <span class="dtc-main"><div class="dtc-title">${title}</div><div class="dtc-system">${system}</div></span>
+    return `<li><button class="dtc-item" data-code="${esc(code)}">
+      <span class="dtc-code">${esc(code)}</span>
+      <span class="dtc-main"><div class="dtc-title">${esc(title)}</div><div class="dtc-system">${esc(system)}${tag ? ` · <span class="tag ${tag.key}">${tag.text}</span>` : ""}</div></span>
       <span class="sev ${sev}">${sev}</span>
       <span class="chev" aria-hidden="true">›</span>
     </button></li>`;
   }
 
-  function renderDtcs(codes) {
-    $("dtcList").innerHTML = codes.map(dtcItemHtml).join("");
-    $("dtcEmpty").hidden = codes.length > 0;
-    $("clearDtcBtn").hidden = codes.length === 0;
-    const t = new Date().toLocaleTimeString("nb-NO", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    const n = codes.length;
-    $("dtcReadInfo").textContent = `Lest kl. ${t} · ${n === 0 ? "ingen koder" : n === 1 ? "1 kode" : n + " koder"}`;
+  const DTC_GROUPS = [
+    { key: "stored", title: "Lagrede", tag: { key: "lagret", text: "Lagret" }, help: "Bekreftede feil. Tenner ofte motorlampen." },
+    { key: "pending", title: "Ventende", tag: { key: "ventende", text: "Ventende" }, help: "Feil som er sett én gang. Blir lagret hvis de kommer igjen." },
+    { key: "permanent", title: "Permanente", tag: { key: "permanent", text: "Permanent" }, help: "Kan ikke slettes. Forsvinner av seg selv når bilen har bekreftet at feilen er borte." }
+  ];
+
+  function renderDtcs(d) {
+    last.dtcs = d;
+    $("dtcGroups").innerHTML = DTC_GROUPS.filter(g => d[g.key].length).map(g => `
+      <div class="group">
+        <div class="group-head"><span class="label">${g.title} (${d[g.key].length})</span><span class="muted small">${g.help}</span></div>
+        <ul class="dtc-list">${d[g.key].map(c => dtcItemHtml(c, g.tag)).join("")}</ul>
+      </div>`).join("");
+    const total = d.stored.length + d.pending.length + d.permanent.length;
+    $("dtcEmpty").hidden = total > 0;
+    $("clearDtcBtn").hidden = d.stored.length + d.pending.length === 0;
+    $("clearNote").hidden = $("clearDtcBtn").hidden;
+    const n = d.stored.length;
+    $("dtcReadInfo").textContent = `Lest kl. ${timeNow()} · ${n === 0 ? "ingen lagrede" : n === 1 ? "1 lagret kode" : n + " lagrede koder"}`;
+    $("tabBadge").hidden = n === 0;
+    $("tabBadge").textContent = n;
+  }
+
+  function renderFreeze(ff) {
+    last.freeze = ff;
+    $("freezeCard").hidden = !ff;
+    if (!ff) return;
+    $("freezeInfo").textContent = `Slik var forholdene da ${ff.dtc} ble lagret:`;
+    $("freezeList").innerHTML = Object.keys(ff.values).map(Number).map(p =>
+      `<dt>${esc(PIDS[p].name)}</dt><dd>${formatPid(p, ff.values[p])} ${PIDS[p].unit}</dd>`).join("");
   }
 
   async function withSpinner(btn, label, fn) {
     const orig = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = `<span class="spinner"></span>${label}`;
-    try { await fn(); } finally { btn.disabled = false; btn.innerHTML = orig; }
+    try { return await fn(); } finally { btn.disabled = false; btn.innerHTML = orig; }
+  }
+
+  function needConnection() {
+    if (connected) return false;
+    toast("Koble til adapteren først (Innstillinger).", 4000);
+    return true;
   }
 
   async function readDtcs() {
-    await withSpinner($("readDtcBtn"), "Leser…", async () => {
-      renderDtcs(await source.readDTCs());
+    if (needConnection()) return;
+    await withSpinner($("readDtcBtn"), "Leser…", () => withPause(async () => {
+      try {
+        renderDtcs(await source.readDTCs());
+        renderFreeze(await source.readFreezeFrame().catch(() => null));
+      } catch (e) { toast(e.message, 5000); }
+    }));
+  }
+  $("readDtcBtn").addEventListener("click", readDtcs);
+
+  // Bekreftelse direkte i knappen (vanlige dialogbokser er blokkert på noen visninger)
+  function armedButton(btn, armedText, action) {
+    let armed = false, timer;
+    const orig = btn.textContent;
+    btn.addEventListener("click", async () => {
+      if (!armed) {
+        armed = true;
+        btn.textContent = armedText;
+        timer = setTimeout(() => { armed = false; btn.textContent = orig; }, 4000);
+        return;
+      }
+      clearTimeout(timer);
+      armed = false;
+      btn.textContent = orig;
+      await action();
     });
   }
 
-  $("readDtcBtn").addEventListener("click", readDtcs);
-
-  // Bekreftelse direkte i knappen (vanlige dialogbokser er blokkert på noen mobiler/visninger)
-  let clearArmed = false, clearTimer;
-  const clearBtn = $("clearDtcBtn");
-  clearBtn.addEventListener("click", async () => {
-    if (!clearArmed) {
-      clearArmed = true;
-      clearBtn.textContent = "Trykk igjen for å slette alle koder";
-      clearTimer = setTimeout(() => { clearArmed = false; clearBtn.textContent = "Slett feilkoder"; }, 4000);
-      return;
-    }
-    clearTimeout(clearTimer);
-    clearArmed = false;
-    clearBtn.textContent = "Slett feilkoder";
-    await withSpinner(clearBtn, "Sletter…", () => source.clearDTCs());
-    toast("Feilkodene er slettet");
+  armedButton($("clearDtcBtn"), "Trykk igjen for å slette motorfeilkodene", async () => {
+    if (needConnection()) return;
+    try {
+      await withSpinner($("clearDtcBtn"), "Sletter…", () => withPause(() => source.clearDTCs()));
+      toast("Feilkodene er slettet");
+    } catch (e) { toast(e.message, 5000); }
     readDtcs();
   });
 
   // Simulator: legg inn feil
   const faultSelect = $("faultSelect");
   faultSelect.innerHTML = Object.keys(DB).sort()
-    .map(c => `<option value="${c}">${c} – ${DB[c].title}</option>`).join("");
+    .map(c => `<option value="${c}">${c} – ${esc(DB[c].title)}</option>`).join("");
   $("injectBtn").addEventListener("click", () => {
     source.injectFault(faultSelect.value);
     toast(`${faultSelect.value} er lagt inn. Trykk «Les feilkoder».`);
   });
 
+  /* ---------------------------------------------------------------
+   * BMW-STYREENHETER
+   * ------------------------------------------------------------- */
+  let scanning = false, cancelScan = false;
+
+  async function scanModules() {
+    if (scanning) { cancelScan = true; return; }
+    if (needConnection()) return;
+    if (!source.canScanModules()) {
+      toast("Skanning av styreenheter krever D-CAN (BMW fra ca. 2007). Motorkodene over fungerer likevel.", 6000);
+      return;
+    }
+    const full = $("fullScan").checked;
+    const addrs = full ? Array.from({ length: 0x80 }, (_, i) => i) : Object.keys(BMW_MODULES).map(Number);
+    scanning = true; cancelScan = false;
+    const btn = $("scanBtn");
+    btn.textContent = "Avbryt";
+    const bar = $("scanProgress");
+    bar.hidden = false;
+    $("moduleList").innerHTML = "";
+    try {
+      const res = await withPause(() => source.scanModules(addrs, (i, n, a) => {
+        bar.firstElementChild.style.width = (i / n * 100) + "%";
+        $("scanInfo").textContent = `Sjekker ${moduleInfo(a).short} (${i} av ${n})…`;
+      }, () => cancelScan));
+      renderModules(res, cancelScan);
+    } catch (e) {
+      toast(e.message, 6000);
+      $("scanInfo").textContent = "Skanningen ble ikke fullført";
+    } finally {
+      scanning = false;
+      btn.textContent = "Skann";
+      bar.hidden = true;
+    }
+  }
+  $("scanBtn").addEventListener("click", scanModules);
+
+  function renderModules(res, cancelled) {
+    last.modules = res;
+    const withFaults = res.filter(m => m.dtcs.length).length;
+    $("scanInfo").textContent = `${cancelled ? "Avbrutt · " : ""}Lest kl. ${timeNow()} · ${res.length} styreenheter svarte, ${withFaults} med feil`;
+    $("moduleNote").hidden = !res.some(m => m.dtcs.length);
+    const sorted = res.slice().sort((a, b) => b.dtcs.length - a.dtcs.length || a.addr - b.addr);
+    $("moduleList").innerHTML = sorted.map(m => {
+      const info = moduleInfo(m.addr);
+      const n = m.dtcs.length;
+      const state = m.error ? `<span class="tag historikk">Ingen data</span>`
+        : n ? `<span class="tag lagret">${n === 1 ? "1 feil" : n + " feil"}</span>` : `<span class="tag ok">OK</span>`;
+      const codes = n ? `<ul class="module-codes">${m.dtcs.map(d => {
+        const st = udsStatusText(d.status);
+        return `<li><span class="dtc-code">${d.code}</span><span class="tag ${st.key}">${st.text}</span></li>`;
+      }).join("")}</ul>` : (m.error ? `<p class="muted small">${esc(m.error)}</p>` : "");
+      return `<li class="module ${n ? "has-faults" : ""}">
+        <div class="module-head"><span class="module-short">${esc(info.short)}</span>
+        <span class="dtc-main"><div class="dtc-title">${esc(info.name)}</div><div class="dtc-system">Adresse 0x${hex2(m.addr)}</div></span>${state}</div>
+        ${codes}</li>`;
+    }).join("") || `<li class="card muted">Ingen styreenheter svarte.</li>`;
+  }
+
+  /* ---------------------------------------------------------------
+   * DETALJARK (forklaring av feilkode)
+   * ------------------------------------------------------------- */
   document.addEventListener("click", e => {
     const item = e.target.closest(".dtc-item");
     if (item) openSheet(item.dataset.code);
   });
 
-  /* ---------------------------------------------------------------
-   * DETALJARK (forklaring av feilkode)
-   * ------------------------------------------------------------- */
   function structureHtml(code) {
     const s = explainDtcStructure(code);
     if (!s) return "";
@@ -261,24 +520,27 @@
 
   function openSheet(code) {
     const e = DB[code];
-    let html = `<div class="code-big">${code}</div>`;
+    let html = `<div class="code-big">${esc(code)}</div>`;
     if (e) {
       html += `<h3 id="sheetTitle">${e.title}</h3>
-        <div class="meta"><span class="sev ${e.severity}">Alvorlighet: ${e.severity}</span><span class="pill">${e.system}</span></div>
-        <h4>Hva betyr det?</h4><p>${e.description}</p>
-        <h4>Mulige årsaker</h4><ul>${e.causes.map(c => `<li>${c}</li>`).join("")}</ul>
-        <h4>Hva bør du gjøre?</h4><div class="action-box">${e.action}</div>`;
+        <div class="meta"><span class="sev ${e.severity}">Alvorlighet: ${e.severity}</span><span class="pill">${e.system}</span></div>`;
+      if (e.description) html += `<h4>Hva betyr det?</h4><p>${e.description}</p>`;
+      if (e.causes && e.causes.length) html += `<h4>Mulige årsaker</h4><ul>${e.causes.map(c => `<li>${c}</li>`).join("")}</ul>`;
+      if (e.action) html += `<h4>Hva bør du gjøre?</h4><div class="action-box">${e.action}</div>`;
     } else {
       html += `<h3 id="sheetTitle">Ukjent kode</h3>
         <p class="muted">Denne koden finnes ikke i databasen ennå. Oppbygningen av koden sier likevel noe om hvor feilen ligger:</p>`;
     }
     html += `<h4>Slik leses koden</h4>${structureHtml(code)}`;
+    showSheet(html);
+  }
+
+  function showSheet(html) {
     $("sheetBody").innerHTML = html;
     $("sheet").hidden = false;
     $("sheetBackdrop").hidden = false;
     $("sheetClose").focus();
   }
-
   function closeSheet() {
     $("sheet").hidden = true;
     $("sheetBackdrop").hidden = true;
@@ -286,6 +548,171 @@
   $("sheetClose").addEventListener("click", closeSheet);
   $("sheetBackdrop").addEventListener("click", closeSheet);
   document.addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
+
+  /* ---------------------------------------------------------------
+   * LIVE-DATA
+   * ------------------------------------------------------------- */
+  function liveRow(p, fav) {
+    const d = PIDS[p];
+    return `<li class="live-row" data-pid="${p}">
+      <button class="star ${fav ? "on" : ""}" data-star="${p}" aria-label="${fav ? "Fjern fra favoritter" : "Legg til i favoritter"}">★</button>
+      <span class="live-name">${esc(d.name)}</span>
+      <span class="live-val"><b>${formatPid(p, last.values[p])}</b> <small>${d.unit}</small></span>
+    </li>`;
+  }
+
+  function renderLive() {
+    const known = supported.filter(p => PIDS[p]);
+    if (!connected || !known.length) {
+      $("liveGroups").innerHTML = `<div class="card muted">${connected ? "Bilen rapporterte ingen kjente målinger." : "Koble til adapteren for å se live-data."}</div>`;
+      return;
+    }
+    const fav = favorites().filter(p => known.includes(p));
+    let html = "";
+    if (fav.length) html += `<div class="group"><div class="group-head"><span class="label">Favoritter</span></div><ul class="live-list">${fav.map(p => liveRow(p, true)).join("")}</ul></div>`;
+    Object.keys(PID_GROUPS).forEach(g => {
+      const list = known.filter(p => PIDS[p].group === g && !fav.includes(p));
+      if (list.length) html += `<div class="group"><div class="group-head"><span class="label">${PID_GROUPS[g]}</span></div><ul class="live-list">${list.map(p => liveRow(p, false)).join("")}</ul></div>`;
+    });
+    $("liveGroups").innerHTML = html;
+    $("liveInfo").textContent = `${known.length} målinger støttes av bilen. Trykk på stjernen for å flytte en måling til toppen.`;
+  }
+
+  function updateLiveValues(vals) {
+    Object.keys(vals).forEach(p => {
+      const el = document.querySelector(`.live-row[data-pid="${p}"] .live-val b`);
+      if (el) el.textContent = formatPid(Number(p), vals[p]);
+    });
+  }
+
+  $("liveGroups").addEventListener("click", e => {
+    const b = e.target.closest("[data-star]");
+    if (!b) return;
+    const p = Number(b.dataset.star);
+    let fav = favorites();
+    fav = fav.includes(p) ? fav.filter(x => x !== p) : [...fav, p];
+    store.set("favPids", fav.join(","));
+    renderLive();
+  });
+
+  /* ---------------------------------------------------------------
+   * BILINFO
+   * ------------------------------------------------------------- */
+  function kv(rows) {
+    return rows.filter(r => r[1] !== undefined && r[1] !== null && r[1] !== "")
+      .map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("") || `<dt class="muted">Ingen data ennå</dt><dd></dd>`;
+  }
+
+  function renderVehicle() {
+    const i = last.info;
+    const vin = i && i.vin;
+    const dec = decodeVin(vin);
+    $("vehicleKv").innerHTML = kv([
+      ["VIN (understellsnummer)", vin || (i ? "Ikke tilgjengelig" : "")],
+      ["Produsent", dec && dec.maker],
+      ["Årsmodell (fra VIN)", dec && dec.year],
+      ["Drivstoff", last.values[0x51]],
+      ["Kilometerstand", last.values[0xA6] != null ? formatPid(0xA6, last.values[0xA6]) + " km" : ""],
+      ["Styreenhet(er)", i && i.ecuNames.join(", ")],
+      ["Programvare-ID", i && i.calIds.join(", ")]
+    ]);
+  }
+
+  function renderConnKv() {
+    const i = last.info;
+    $("connKv").innerHTML = kv([
+      ["Datakilde", source.name],
+      ["Status", connected ? "Tilkoblet" : "Ikke tilkoblet"],
+      ["Adapter", i && i.adapter],
+      ["Protokoll", i && i.protocol],
+      ["Batterispenning", last.voltage != null ? last.voltage.toFixed(1).replace(".", ",") + " V" : ""],
+      ["Støttede målinger", connected ? String(supported.filter(p => PIDS[p]).length) : ""],
+      ["Skanning av styreenheter", connected ? (source.canScanModules() ? "Mulig (D-CAN)" : "Ikke mulig på denne bilen") : ""]
+    ]);
+  }
+
+  function renderMonitors() {
+    const st = last.status;
+    if (!st) { $("monitorList").innerHTML = ""; return; }
+    const head = `<li class="monitor ${st.mil ? "bad" : "good"}"><span>Motorlampe</span><b>${st.mil ? "Tent" : "Av"}</b></li>`;
+    $("monitorList").innerHTML = head + st.monitors.map(m =>
+      `<li class="monitor ${m.complete ? "good" : "wait"}"><span>${esc(m.name)}</span><b>${m.complete ? "Klar" : "Ikke klar"}</b></li>`).join("");
+    const notReady = st.monitors.filter(m => !m.complete).length;
+    $("readinessInfo").textContent = notReady === 0
+      ? "Alle utslippstester er ferdige. Bilen er klar for EU-kontroll med tanke på OBD."
+      : `${notReady} av ${st.monitors.length} tester er ikke ferdige. Kjør bilen jevnt både i by og på landevei i noen dager, så blir de klare.`;
+  }
+
+  async function readInfo() {
+    if (needConnection()) return;
+    await withSpinner($("readInfoBtn"), "Leser…", () => withPause(async () => {
+      try {
+        last.info = await source.readVehicleInfo();
+        last.status = await source.readStatus();
+        const extra = [0x51, 0xA6].filter(p => source.kind === "sim" || supported.includes(p));
+        Object.assign(last.values, await source.readPids(extra));
+        last.voltage = await source.readVoltage();
+        renderVehicle(); renderConnKv(); renderStatusBadges();
+        $("infoReadInfo").textContent = `Lest kl. ${timeNow()}`;
+      } catch (e) { toast(e.message, 5000); }
+    }));
+  }
+  $("readInfoBtn").addEventListener("click", readInfo);
+
+  /* ---------------------------------------------------------------
+   * RAPPORT
+   * ------------------------------------------------------------- */
+  function buildReport() {
+    const L = [];
+    const i = last.info;
+    L.push("DIAGNOSERAPPORT – " + new Date().toLocaleString("nb-NO"));
+    L.push("Bil: " + ($("vehicleLine").textContent || "–"));
+    if (i && i.vin) L.push("VIN: " + i.vin);
+    if (last.values[0xA6] != null) L.push("Kilometerstand: " + formatPid(0xA6, last.values[0xA6]) + " km");
+    if (last.voltage != null) L.push("Batterispenning: " + last.voltage.toFixed(1) + " V");
+    if (i) L.push("Protokoll: " + i.protocol + " · Adapter: " + i.adapter);
+    L.push("");
+    if (last.status) {
+      L.push("Motorlampe: " + (last.status.mil ? "TENT" : "av"));
+      L.push("Beredskap: " + last.status.monitors.map(m => m.name + " " + (m.complete ? "OK" : "ikke klar")).join(", "));
+      L.push("");
+    }
+    if (last.dtcs) {
+      DTC_GROUPS.forEach(g => {
+        const list = last.dtcs[g.key];
+        L.push(g.title + " motorkoder: " + (list.length ? "" : "ingen"));
+        list.forEach(c => L.push("  " + c + " – " + (DB[c] ? DB[c].title : "ukjent")));
+      });
+      if (last.freeze) {
+        L.push("Fryseramme (" + last.freeze.dtc + "): " + Object.keys(last.freeze.values).map(Number)
+          .map(p => PIDS[p].name + " " + formatPid(p, last.freeze.values[p]) + " " + PIDS[p].unit).join(", "));
+      }
+      L.push("");
+    } else L.push("Motorkoder: ikke lest", "");
+    if (last.modules) {
+      L.push("Styreenheter (" + last.modules.length + " svarte):");
+      last.modules.forEach(m => {
+        const info = moduleInfo(m.addr);
+        L.push("  " + info.short + " (0x" + hex2(m.addr) + ") " + info.name + ": " +
+          (m.error ? "ingen data" : m.dtcs.length ? m.dtcs.map(d => d.code + " " + udsStatusText(d.status).text.toLowerCase()).join(", ") : "OK"));
+      });
+    } else L.push("Styreenheter: ikke skannet");
+    if (source.kind === "sim") L.push("", "(Data fra simulator)");
+    return L.join("\n");
+  }
+
+  $("reportBtn").addEventListener("click", async () => {
+    const text = buildReport();
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("Rapporten er kopiert. Lim den inn i en melding eller e-post.");
+    } catch (e) {
+      showSheet(`<h3 id="sheetTitle">Diagnoserapport</h3><p class="muted">Kopiering ble blokkert. Merk teksten og kopier den manuelt.</p>
+        <textarea class="report" readonly>${esc(text)}</textarea>`);
+      const ta = document.querySelector(".report");
+      ta.focus(); ta.select();
+    }
+  });
 
   /* ---------------------------------------------------------------
    * OPPSLAG
@@ -297,19 +724,19 @@
     const codes = Object.keys(DB).sort().filter(c => {
       if (!q) return true;
       const e = DB[c];
-      return c.includes(qc) || (e.title + " " + e.system + " " + e.description).toLowerCase().includes(ql);
+      return c.includes(qc) || (e.title + " " + e.system + " " + (e.description || "")).toLowerCase().includes(ql);
     });
 
     const valid = explainDtcStructure(qc);
     if (valid && !DB[qc]) {
       $("lookupStructure").innerHTML = `<div class="card"><div class="label">Ikke i databasen</div>
-        <p class="muted">${qc} er ikke beskrevet ennå, men koden kan tolkes slik:</p>${structureHtml(qc)}</div>`;
+        <p class="muted">${esc(qc)} er ikke beskrevet ennå, men koden kan tolkes slik:</p>${structureHtml(qc)}</div>`;
     } else {
       $("lookupStructure").innerHTML = "";
     }
 
     $("lookupList").innerHTML = codes.length
-      ? codes.map(dtcItemHtml).join("")
+      ? codes.map(c => dtcItemHtml(c)).join("")
       : (valid ? "" : `<li class="card muted">Ingen treff.</li>`);
   }
   $("lookupInput").addEventListener("input", renderLookup);
@@ -319,13 +746,9 @@
    * INNSTILLINGER
    * ------------------------------------------------------------- */
   const vehicleInput = $("vehicleInput");
-  const store = {
-    get: (k) => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } },
-    set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* lagring ikke tilgjengelig */ } }
-  };
   function updateVehicleLine() {
     const v = vehicleInput.value.trim();
-    $("vehicleLine").textContent = v ? `BMW ${v}` : "BMW 1-serie";
+    $("vehicleLine").textContent = v ? `BMW ${v}` : "BMW";
   }
   vehicleInput.value = store.get("vehicle");
   vehicleInput.addEventListener("input", () => {
@@ -334,6 +757,19 @@
   });
   updateVehicleLine();
 
+  function resetResults() {
+    Object.assign(last, { dtcs: null, freeze: null, modules: null, status: null, info: null, voltage: null, values: {} });
+    supported = [];
+    $("dtcGroups").innerHTML = ""; $("dtcEmpty").hidden = true; $("freezeCard").hidden = true;
+    $("clearDtcBtn").hidden = true; $("clearNote").hidden = true;
+    $("dtcReadInfo").textContent = "Ikke lest ennå";
+    $("moduleList").innerHTML = ""; $("moduleNote").hidden = true;
+    $("scanInfo").textContent = "Airbag, bremser, girkasse, lys, klima og mer";
+    $("infoReadInfo").textContent = "Ikke lest ennå";
+    renderStatusBadges(); renderVehicle(); renderLive(); renderDashboard();
+    dtcReadOnce = false;
+  }
+
   /* ---------------------------------------------------------------
    * NAVIGASJON OG HJELPEFUNKSJONER
    * ------------------------------------------------------------- */
@@ -341,25 +777,40 @@
   function route() {
     const name = (location.hash || "#dashboard").slice(1);
     const views = document.querySelectorAll(".view");
-    let found = false;
-    views.forEach(v => { const on = v.dataset.view === name; v.hidden = !on; if (on) found = true; });
+    let found = null;
+    views.forEach(v => { const on = v.dataset.view === name; v.hidden = !on; if (on) found = v; });
     if (!found) { location.hash = "#dashboard"; return; }
-    document.querySelectorAll(".tabbar a").forEach(a => a.classList.toggle("active", a.dataset.tab === name));
+    currentView = name;
+    const tab = found.dataset.tabParent || name;
+    document.querySelectorAll(".tabbar a").forEach(a => a.classList.toggle("active", a.dataset.tab === tab));
     closeSheet();
     window.scrollTo(0, 0);
-    if (name === "dtc" && !dtcReadOnce) { dtcReadOnce = true; readDtcs(); }
+    if (name === "live") renderLive();
+    if (name === "dtc" && !dtcReadOnce && connected) { dtcReadOnce = true; readDtcs(); }
   }
   window.addEventListener("hashchange", route);
 
+  function timeNow() {
+    return new Date().toLocaleTimeString("nb-NO", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
   let toastTimer;
-  function toast(msg) {
+  function toast(msg, ms) {
     const t = $("toast");
     t.textContent = msg;
     t.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { t.hidden = true; }, 2800);
+    toastTimer = setTimeout(() => { t.hidden = true; }, ms || 2800);
   }
 
+  // Oppstart
+  const startKind = store.get("source") === "obd" ? "obd" : "sim";
+  if (startKind === "obd") setSource("obd");
+  else {
+    document.querySelector('input[name="source"][value="sim"]').checked = true;
+    $("obdBox").hidden = true;
+    source.connect();
+  }
+  renderVehicle(); renderConnKv();
   route();
-  source.connect();
 })();

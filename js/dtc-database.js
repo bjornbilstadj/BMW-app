@@ -248,6 +248,69 @@ window.DTC_DATABASE = {
   }
 };
 
+/*
+ * Flere vanlige generiske koder (kortere forklaring: tittel, system, alvorlighet
+ * og et kort råd). Overskriver ikke de utfyllende beskrivelsene over.
+ */
+(function () {
+  const g = (title, system, severity, action) => ({ title, system, severity, action });
+  const more = {
+    P0010: g("Kamaksel-justering (VANOS) innsug – kretsfeil", "Ventilstyring (VANOS)", "middels", "Sjekk plugg og ledning til VANOS-magnetventilen, deretter selve ventilen."),
+    P0012: g("Kamaksel-timing for sen – innsug (bank 1)", "Ventilstyring (VANOS)", "middels", "Sjekk oljenivå, VANOS-ventil og registerkjede."),
+    P0015: g("Kamaksel-timing for sen – eksos (bank 1)", "Ventilstyring (VANOS)", "middels", "Sjekk oljenivå, VANOS-ventil og registerkjede."),
+    P0030: g("Lambdasonde-varmer før katalysator – krets", "Eksos / lambdasonde", "lav", "Sjekk plugg og sikring. Bytt lambdasonden hvis varmeren er defekt."),
+    P0036: g("Lambdasonde-varmer etter katalysator – krets", "Eksos / lambdasonde", "lav", "Sjekk plugg og sikring. Bytt lambdasonden hvis varmeren er defekt."),
+    P0087: g("For lavt drivstofftrykk i rail", "Drivstoff", "høy", "Kan gi effekttap og motorstopp. Sjekk høytrykkspumpe, filter (diesel) og lavtrykkspumpe."),
+    P0088: g("For høyt drivstofftrykk i rail", "Drivstoff", "høy", "Sjekk trykkregulator og trykkgiver. La et verksted se på det."),
+    P0106: g("Innsugstrykk (MAP) – signal utenfor område", "Luftinntak", "lav", "Sjekk slanger til MAP-giveren for sprekker, og giveren selv."),
+    P0130: g("Lambdasonde før katalysator – kretsfeil (bank 1)", "Eksos / lambdasonde", "middels", "Sjekk plugg og ledning. Bytt lambdasonden ved behov."),
+    P0133: g("Lambdasonde før katalysator – treg respons (bank 1)", "Eksos / lambdasonde", "lav", "Sonden er gammel eller tilsmusset. Bytt den."),
+    P0136: g("Lambdasonde etter katalysator – kretsfeil (bank 1)", "Eksos / lambdasonde", "lav", "Sjekk plugg og ledning. Bytt sonden ved behov."),
+    P0174: g("For mager blanding (bank 2)", "Drivstoff / luftinntak", "middels", "Se etter falsk luft (vakuumlekkasje) og sjekk luftmassemåler."),
+    P0175: g("For fet blanding (bank 2)", "Drivstoff / luftinntak", "middels", "Sjekk luftmassemåler, lekkende injektorer og drivstofftrykk."),
+    P0200: g("Injektorkrets – feil", "Drivstoff (innsprøytning)", "høy", "Sjekk ledningsnett og injektorer. Kan gi feiltenning."),
+    P0201: g("Injektor sylinder 1 – kretsfeil", "Drivstoff (innsprøytning)", "høy", "Sjekk plugg og injektor på sylinder 1."),
+    P0202: g("Injektor sylinder 2 – kretsfeil", "Drivstoff (innsprøytning)", "høy", "Sjekk plugg og injektor på sylinder 2."),
+    P0203: g("Injektor sylinder 3 – kretsfeil", "Drivstoff (innsprøytning)", "høy", "Sjekk plugg og injektor på sylinder 3."),
+    P0204: g("Injektor sylinder 4 – kretsfeil", "Drivstoff (innsprøytning)", "høy", "Sjekk plugg og injektor på sylinder 4."),
+    P0305: g("Feiltenning sylinder 5", "Tenning", "høy", "Bytt om tennspole med en annen sylinder for å se om feilen flytter seg. Unngå hard kjøring."),
+    P0306: g("Feiltenning sylinder 6", "Tenning", "høy", "Bytt om tennspole med en annen sylinder for å se om feilen flytter seg. Unngå hard kjøring."),
+    P0325: g("Bankesensor – kretsfeil", "Tenning", "middels", "Sjekk plugg og ledning til bankesensoren."),
+    P0380: g("Gløderør – kretsfeil", "Diesel / kaldstart", "middels", "Ett eller flere gløderør eller gløderelé er defekt. Gir dårlig kaldstart."),
+    P0400: g("EGR-system – feil gjennomstrømning", "Eksos / EGR", "middels", "EGR-ventilen er ofte tett av sot. Rens eller bytt."),
+    P0403: g("EGR-ventil – kretsfeil", "Eksos / EGR", "middels", "Sjekk plugg og ledning, deretter EGR-ventilen."),
+    P0430: g("Katalysator under terskel (bank 2)", "Eksos / katalysator", "middels", "Sjekk lambdasonder og eksoslekkasjer før katalysatoren byttes."),
+    P0440: g("Fordampningsanlegg (EVAP) – feil", "Utslipp / EVAP", "lav", "Sjekk tanklokket først, deretter slanger og ventiler."),
+    P0442: g("Fordampningsanlegg – liten lekkasje", "Utslipp / EVAP", "lav", "Sjekk at tanklokket sitter godt og har hel pakning."),
+    P0456: g("Fordampningsanlegg – svært liten lekkasje", "Utslipp / EVAP", "lav", "Ofte tanklokket. Sjekk det før noe annet."),
+    P0491: g("Sekundærluftsystem – feil (bank 1)", "Utslipp / sekundærluft", "lav", "Sjekk sekundærluftpumpe og ventil."),
+    P0500: g("Hastighetsgiver – feil", "Girkasse / ABS", "middels", "Les koder i DSC- og girkassemodulen. Ofte en hjulsensor."),
+    P0521: g("Oljetrykkgiver – signal utenfor område", "Smøring", "høy", "Stopp og sjekk oljenivået. Lys oljelampen: ikke kjør videre."),
+    P0571: g("Bremselysbryter – feil", "Bremser", "lav", "Sjekk bremselysbryteren ved pedalen og at bremselysene virker."),
+    P0606: g("Motorstyringsenhet – intern feil", "Motorstyring", "høy", "Sjekk batterispenning og jordinger. Vedvarer feilen, må verksted se på styreenheten."),
+    P0670: g("Glødestyringsmodul – kretsfeil", "Diesel / kaldstart", "middels", "Sjekk glødestyringsmodul og gløderør."),
+    P0715: g("Turbinturtall-giver (girkasse) – feil", "Girkasse", "middels", "Les koder i girkassemodulen (EGS)."),
+    P0730: g("Feil girutveksling", "Girkasse", "høy", "Sjekk girkasseolje. La et verksted se på girkassen."),
+    P1083: g("Blanding for mager (BMW-spesifikk)", "Drivstoff / luftinntak", "middels", "Ofte falsk luft eller defekt CCV/veivhusventil."),
+    P2096: g("Blanding for mager etter katalysator (bank 1)", "Drivstoff / lambdasonde", "lav", "Sjekk eksoslekkasjer og lambdasonde etter katalysator."),
+    P2097: g("Blanding for fet etter katalysator (bank 1)", "Drivstoff / lambdasonde", "lav", "Sjekk lambdasonder og injektorer."),
+    P2002: g("Partikkelfilter (DPF) – lav effektivitet", "Eksos / DPF", "middels", "Filteret kan være skadet eller giveren defekt. Verksted."),
+    P2200: g("NOx-sensor – kretsfeil (bank 1)", "Eksos / NOx", "middels", "Sjekk plugg. NOx-sensorer er ofte en kjent feil på diesel."),
+    P20EE: g("SCR-katalysator (AdBlue) – lav effektivitet", "Eksos / AdBlue", "middels", "Sjekk AdBlue-kvalitet og NOx-sensorer. Verksted."),
+    P2BAD: g("For høye NOx-utslipp", "Eksos / AdBlue", "middels", "Ofte AdBlue-dosering eller NOx-sensor. Verksted."),
+    P0A80: g("Høyvoltsbatteri – bør byttes", "Høyvolt / batteri", "høy", "La et BMW-verksted teste høyvoltsbatteriet."),
+    P0AA6: g("Isolasjonsfeil i høyvoltsystemet", "Høyvolt", "høy", "Ikke rør høyvoltkomponenter. Kontakt BMW-verksted."),
+    P0D27: g("Ladesystem – feil ved lading", "Høyvolt / lading", "middels", "Prøv en annen ladestasjon/kabel. Vedvarer feilen: verksted."),
+    U0001: g("Høyhastighets-CAN – kommunikasjonsfeil", "Nettverk", "middels", "Ofte lav batterispenning eller en styreenhet som ikke svarer. Skann alle styreenheter."),
+    U0073: g("CAN-buss av", "Nettverk", "middels", "Sjekk batteri og jordinger. Skann alle styreenheter."),
+    U0100: g("Mistet kontakt med motorstyringen", "Nettverk", "høy", "Sjekk batterispenning, sikringer og plugger til motorstyringen."),
+    U0101: g("Mistet kontakt med girkassestyringen", "Nettverk", "middels", "Sjekk batterispenning og plugger til girkassestyringen."),
+    U0121: g("Mistet kontakt med ABS/DSC", "Nettverk", "middels", "Sjekk sikringer og plugg til DSC-modulen."),
+    U0140: g("Mistet kontakt med karosserimodulen", "Nettverk", "middels", "Sjekk batterispenning og sikringer.")
+  };
+  Object.keys(more).forEach(k => { if (!window.DTC_DATABASE[k]) window.DTC_DATABASE[k] = more[k]; });
+})();
+
 /* Forklarer oppbygningen av en hvilken som helst OBD2-kode, også ukjente. */
 window.explainDtcStructure = function (code) {
   const c = (code || "").toUpperCase().trim();

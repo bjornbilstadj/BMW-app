@@ -2,165 +2,563 @@
  * DATAKILDER
  * ----------
  * Appen snakker aldri direkte med bilen. Den snakker med en "datakilde".
- * Alle datakilder har de samme funksjonene:
+ * Begge datakildene (SimulatedSource og ObdSource) har de samme funksjonene:
  *
- *   connect()            -> Promise   Koble til
- *   disconnect()         -> void      Koble fra
- *   onData(callback)     -> void      Kalles med nye målinger (se snapshot under)
- *   readDTCs()           -> Promise<string[]>  Les feilkoder, f.eks. ["P0171"]
- *   clearDTCs()          -> Promise   Slett feilkoder
+ *   connect() / disconnect()
+ *   onStatus(cb)              cb({ state: "av"|"kobler"|"tilkoblet"|"feil", text })
+ *   getSupportedPids()        -> number[]      PID-er bilen støtter (modus 01)
+ *   readPids(pids)            -> { pid: verdi }
+ *   readVoltage()             -> volt (målt av adapteren) eller null
+ *   readStatus()              -> { mil, dtcCount, diesel, monitors[] }
+ *   readDTCs()                -> { stored[], pending[], permanent[] }
+ *   clearDTCs()               (modus 04, kun når brukeren ber om det)
+ *   readFreezeFrame()         -> { dtc, values: { pid: verdi } } eller null
+ *   readVehicleInfo()         -> { vin, ecuNames[], calIds[], protocol, adapter }
+ *   canScanModules()          -> true/false
+ *   scanModules(adresser, onProgress, isCancelled) -> [{ addr, dtcs: [{code, status}] , error }]
  *
- * snapshot = { rpm, coolant, voltage, speed, load, engineOn, milOn, dtcCount }
- *
- * I dag bruker vi SimulatedSource. Når vi kobler til en ekte OBD2-adapter,
- * fyller vi ut ObdSource og bytter kilde i Innstillinger. Resten av appen
- * trenger ikke endres.
+ * SIKKERHET: kun lesing. Se toppen av js/obd.js.
  */
+(function () {
+  "use strict";
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const { PIDS, decodeStatus, decodeDtc, hex2, parseResponse } = window.OBD;
 
-class SimulatedSource {
-  constructor() {
-    this.name = "Simulator";
-    this.listeners = [];
-    this.timer = null;
-    this.ambient = 8; // utetemperatur i °C (norsk vinter)
-    this.scenario = "idle"; // idle | city | highway
-    this.faults = new Set(["P0171"]); // starter med én lagret feil for testing
-    this.state = {
-      rpm: 0, coolant: this.ambient, voltage: 12.6, speed: 0, load: 0,
-      engineOn: false
-    };
-    this._t = 0;
-    this._cityTarget = 1500;
-    this._cityTimer = 0;
-    this._startBoost = 0;
-  }
-
-  connect() {
-    if (!this.timer) this.timer = setInterval(() => this._tick(0.2), 200);
-    return Promise.resolve();
-  }
-
-  disconnect() {
-    clearInterval(this.timer);
-    this.timer = null;
-  }
-
-  onData(cb) { this.listeners.push(cb); }
-
-  /* --- Kun for simulator --- */
-  setEngine(on) {
-    if (on && !this.state.engineOn) this._startBoost = 2; // kort turtallstopp ved start
-    this.state.engineOn = on;
-  }
-  setScenario(s) { this.scenario = s; }
-  injectFault(code) { this.faults.add(code); }
-
-  readDTCs() {
-    // En ekte adapter bruker litt tid på å svare, så vi venter også
-    return new Promise(res => setTimeout(() => res([...this.faults]), 1200));
-  }
-
-  clearDTCs() {
-    return new Promise(res => setTimeout(() => { this.faults.clear(); res(); }, 900));
-  }
-
-  _tick(dt) {
-    const s = this.state;
-    const f = this.faults;
-    this._t += dt;
-    const noise = (amp) => (Math.random() - 0.5) * 2 * amp;
-    const approach = (cur, target, rate) => cur + (target - cur) * Math.min(1, rate * dt);
-
-    if (!s.engineOn) {
-      s.rpm = approach(s.rpm, 0, 6);
-      s.speed = approach(s.speed, 0, 1.5);
-      s.load = 0;
-      s.voltage = approach(s.voltage, f.has("P0562") ? 11.9 : 12.55, 2) + noise(0.01);
-      s.coolant = approach(s.coolant, this.ambient, 0.01);
-    } else {
-      // Turtall
-      let targetRpm, targetSpeed;
-      if (this.scenario === "idle") {
-        targetRpm = 780; targetSpeed = 0;
-      } else if (this.scenario === "city") {
-        this._cityTimer -= dt;
-        if (this._cityTimer <= 0) {
-          this._cityTarget = 900 + Math.random() * 2300;
-          this._cityTimer = 2 + Math.random() * 3;
-        }
-        targetRpm = this._cityTarget;
-        targetSpeed = Math.max(0, (targetRpm - 900) / 2300 * 60);
-      } else {
-        targetRpm = 2350 + Math.sin(this._t / 6) * 250;
-        targetSpeed = 110 + Math.sin(this._t / 6) * 10;
-      }
-      if (this._startBoost > 0) { targetRpm = 1250; this._startBoost -= dt; }
-      if (s.coolant < 40 && this.scenario === "idle") targetRpm += 250; // kaldtomgang
-
-      s.rpm = approach(s.rpm, targetRpm, 2.5) + noise(f.has("P0300") ? 140 : 12);
-      s.rpm = Math.max(0, s.rpm);
-      s.speed = approach(s.speed, targetSpeed, 0.6);
-      s.load = Math.min(100, Math.max(12, 18 + (s.rpm - 780) / 45 + noise(2)));
-
-      // Kjølevæske: varmes opp (raskere enn i virkeligheten, så det er lett å teste)
-      let targetTemp = 90;
-      if (f.has("P0128")) targetTemp = 68;                   // termostat henger åpen
-      if (f.has("P0480") && this.scenario !== "highway") targetTemp = 112; // vifte virker ikke
-      const rate = s.coolant < targetTemp ? 0.035 : 0.02;
-      s.coolant = approach(s.coolant, targetTemp, rate) + noise(0.05);
-
-      // Ladespenning
-      let targetV = 14.3 - s.load / 400;
-      if (f.has("P0562")) targetV = 12.1;
-      if (f.has("P0563")) targetV = 15.6;
-      s.voltage = approach(s.voltage, targetV, 1.5) + noise(0.03);
+  /* =================================================================
+   * SIMULATOR
+   * ================================================================= */
+  class SimulatedSource {
+    constructor() {
+      this.kind = "sim";
+      this.name = "Simulator";
+      this.statusListeners = [];
+      this.timer = null;
+      this.ambient = 8; // utetemperatur i °C (norsk vinter)
+      this.scenario = "idle"; // idle | city | highway
+      this.faults = new Set(["P0171"]); // starter med én lagret feil for testing
+      this.pendingFaults = new Set(["P0128"]);
+      this.permanent = new Set(["P0171"]);
+      this.state = { rpm: 0, coolant: this.ambient, voltage: 12.6, speed: 0, load: 0, engineOn: false, runtime: 0, fuel: 63, odo: 84213.4 };
+      this._t = 0;
+      this._cityTarget = 1500;
+      this._cityTimer = 0;
+      this._startBoost = 0;
+      this._sinceClear = 0;
     }
 
-    const snapshot = {
-      rpm: Math.round(s.rpm),
-      coolant: s.coolant,
-      voltage: s.voltage,
-      speed: Math.round(s.speed),
-      load: Math.round(s.load),
-      engineOn: s.engineOn,
-      milOn: f.size > 0,
-      dtcCount: f.size
-    };
-    this.listeners.forEach(cb => cb(snapshot));
-  }
-}
+    onStatus(cb) { this.statusListeners.push(cb); }
+    _status(state, text) { this.statusListeners.forEach(cb => cb({ state, text })); }
 
-/*
- * OBD2-ADAPTER (kommer senere)
- * ----------------------------
- * Plan for de fleste rimelige adaptere (ELM327-baserte):
- *  - Bluetooth LE-adapter  -> Web Bluetooth  (Chrome/Edge, Android, PC)
- *  - USB-adapter           -> Web Serial     (Chrome/Edge på PC)
- *
- * Kommandoer vi skal sende:
- *   ATZ, ATE0, ATSP0        Nullstill, slå av ekko, automatisk protokoll
- *   010C                    Turtall      -> ((A*256)+B)/4
- *   0105                    Kjølevæske   -> A-40 °C
- *   ATRV                    Batterispenning (målt av adapteren)
- *   010D                    Hastighet    -> A km/t
- *   0104                    Motorlast    -> A*100/255 %
- *   0101                    Motorlampe og antall feilkoder
- *   03                      Les feilkoder
- *   04                      Slett feilkoder
- */
-class ObdSource {
-  constructor() {
-    this.name = "OBD2-adapter";
-    this.listeners = [];
-  }
-  connect() {
-    return Promise.reject(new Error("Tilkobling til OBD2-adapter kommer i en senere versjon."));
-  }
-  disconnect() {}
-  onData(cb) { this.listeners.push(cb); }
-  readDTCs() { return Promise.resolve([]); }
-  clearDTCs() { return Promise.resolve(); }
-}
+    connect() {
+      if (!this.timer) this.timer = setInterval(() => this._tick(0.2), 200);
+      this._status("tilkoblet", "Simulator");
+      return Promise.resolve();
+    }
+    disconnect() {
+      clearInterval(this.timer);
+      this.timer = null;
+      this._status("av", "Frakoblet");
+    }
 
-window.SimulatedSource = SimulatedSource;
-window.ObdSource = ObdSource;
+    /* --- Kun for simulator --- */
+    setEngine(on) {
+      if (on && !this.state.engineOn) { this._startBoost = 2; this.state.runtime = 0; }
+      this.state.engineOn = on;
+    }
+    setScenario(s) { this.scenario = s; }
+    injectFault(code) { this.faults.add(code); if (code.startsWith("P0")) this.permanent.add(code); }
+
+    _delay(v, ms) { return new Promise(res => setTimeout(() => res(v), ms)); }
+
+    getSupportedPids() {
+      return Promise.resolve([0x04, 0x05, 0x06, 0x07, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x1F, 0x21, 0x2F, 0x31,
+        0x33, 0x42, 0x46, 0x49, 0x51, 0x5C, 0xA6]);
+    }
+
+    _value(pid) {
+      const s = this.state, f = this.faults, on = s.engineOn;
+      const n = (a) => (Math.random() - 0.5) * 2 * a;
+      switch (pid) {
+        case 0x04: return on ? s.load : 0;
+        case 0x05: return s.coolant;
+        case 0x06: return on ? (f.has("P0171") ? 6 : 0) + n(2) : 0;
+        case 0x07: return f.has("P0171") ? 14.8 : f.has("P0172") ? -12.5 : 1.6;
+        case 0x0B: return on ? 30 + s.load * 0.7 : 101;
+        case 0x0C: return s.rpm;
+        case 0x0D: return s.speed;
+        case 0x0E: return on ? 8 + s.rpm / 400 + n(1) : 0;
+        case 0x0F: return this.ambient + (on ? 14 : 0);
+        case 0x10: return on ? s.rpm * s.load / 2600 : 0;
+        case 0x11: return on ? 12 + s.load * 0.5 : 0;
+        case 0x1F: return Math.round(s.runtime);
+        case 0x21: return f.size ? 152 : 0;
+        case 0x2F: return s.fuel;
+        case 0x31: return Math.round(this._sinceClear / 60) + 412;
+        case 0x33: return 101;
+        case 0x42: return s.voltage;
+        case 0x46: return this.ambient;
+        case 0x49: return on ? Math.min(100, s.load * 0.6) : 0;
+        case 0x51: return "Bensin";
+        case 0x5C: return Math.max(this.ambient, s.coolant - 6);
+        case 0xA6: return s.odo;
+        default: return null;
+      }
+    }
+
+    readPids(pids) {
+      const out = {};
+      pids.forEach(p => { out[p] = this._value(p); });
+      return Promise.resolve(out);
+    }
+    readVoltage() { return Promise.resolve(this.state.voltage); }
+
+    readStatus() {
+      // B: gnisttenning, alle tre felles tester tilgjengelig; C/D: tester tilgjengelig/ikke ferdig
+      const A = (this.faults.size ? 0x80 : 0) | Math.min(this.faults.size, 0x7F);
+      const notDone = this._sinceClear < 60 ? 0x25 : 0x00;
+      return this._delay(decodeStatus([A, 0x07, 0x65, notDone]), 300);
+    }
+
+    readDTCs() {
+      return this._delay({ stored: [...this.faults], pending: [...this.pendingFaults], permanent: [...this.permanent] }, 1200);
+    }
+    clearDTCs() {
+      return this._delay(null, 900).then(() => {
+        this.faults.clear(); this.pendingFaults.clear(); this._sinceClear = 0;
+      });
+    }
+
+    readFreezeFrame() {
+      const first = [...this.faults][0];
+      if (!first) return this._delay(null, 600);
+      return this._delay({
+        dtc: first,
+        values: { 0x04: 34, 0x05: 87, 0x06: 7.8, 0x07: 14.8, 0x0B: 46, 0x0C: 1840, 0x0D: 62, 0x0F: 21, 0x10: 9.4, 0x11: 19 }
+      }, 900);
+    }
+
+    readVehicleInfo() {
+      return this._delay({
+        vin: "WBA1S510705A12345",
+        ecuNames: ["ECM-EngineControl"],
+        calIds: ["8635749 SIM"],
+        protocol: "CAN 11-bit 500 kbit/s (simulert)",
+        adapter: "Simulator"
+      }, 900);
+    }
+
+    canScanModules() { return true; }
+
+    async scanModules(addrs, onProgress, isCancelled) {
+      const present = {
+        0x00: [], 0x01: [], 0x12: this.faults.size ? [{ code: "1F2B01", status: 0x08 }] : [],
+        0x18: [], 0x29: [{ code: "5E2C30", status: 0x08 }], 0x30: [], 0x40: [], 0x60: [{ code: "801C20", status: 0x01 }],
+        0x63: [], 0x72: [], 0x78: []
+      };
+      const out = [];
+      for (let i = 0; i < addrs.length; i++) {
+        if (isCancelled && isCancelled()) break;
+        const a = addrs[i];
+        onProgress && onProgress(i + 1, addrs.length, a);
+        await sleep(110);
+        if (present[a]) out.push({ addr: a, dtcs: present[a] });
+      }
+      return out;
+    }
+
+    _tick(dt) {
+      const s = this.state;
+      const f = this.faults;
+      this._t += dt;
+      const noise = (amp) => (Math.random() - 0.5) * 2 * amp;
+      const approach = (cur, target, rate) => cur + (target - cur) * Math.min(1, rate * dt);
+
+      if (!s.engineOn) {
+        s.rpm = approach(s.rpm, 0, 6);
+        s.speed = approach(s.speed, 0, 1.5);
+        s.load = 0;
+        s.voltage = approach(s.voltage, f.has("P0562") ? 11.9 : 12.55, 2) + noise(0.01);
+        s.coolant = approach(s.coolant, this.ambient, 0.01);
+      } else {
+        s.runtime += dt;
+        this._sinceClear += dt;
+        let targetRpm, targetSpeed;
+        if (this.scenario === "idle") {
+          targetRpm = 780; targetSpeed = 0;
+        } else if (this.scenario === "city") {
+          this._cityTimer -= dt;
+          if (this._cityTimer <= 0) {
+            this._cityTarget = 900 + Math.random() * 2300;
+            this._cityTimer = 2 + Math.random() * 3;
+          }
+          targetRpm = this._cityTarget;
+          targetSpeed = Math.max(0, (targetRpm - 900) / 2300 * 60);
+        } else {
+          targetRpm = 2350 + Math.sin(this._t / 6) * 250;
+          targetSpeed = 110 + Math.sin(this._t / 6) * 10;
+        }
+        if (this._startBoost > 0) { targetRpm = 1250; this._startBoost -= dt; }
+        if (s.coolant < 40 && this.scenario === "idle") targetRpm += 250; // kaldtomgang
+
+        s.rpm = Math.max(0, approach(s.rpm, targetRpm, 2.5) + noise(f.has("P0300") ? 140 : 12));
+        s.speed = approach(s.speed, targetSpeed, 0.6);
+        s.load = Math.min(100, Math.max(12, 18 + (s.rpm - 780) / 45 + noise(2)));
+        s.odo += s.speed * dt / 3600;
+        s.fuel = Math.max(0, s.fuel - s.load * dt / 200000);
+
+        let targetTemp = 90;
+        if (f.has("P0128")) targetTemp = 68;                   // termostat henger åpen
+        if (f.has("P0480") && this.scenario !== "highway") targetTemp = 112; // vifte virker ikke
+        const rate = s.coolant < targetTemp ? 0.035 : 0.02;
+        s.coolant = approach(s.coolant, targetTemp, rate) + noise(0.05);
+
+        let targetV = 14.3 - s.load / 400;
+        if (f.has("P0562")) targetV = 12.1;
+        if (f.has("P0563")) targetV = 15.6;
+        s.voltage = approach(s.voltage, targetV, 1.5) + noise(0.03);
+
+        // Permanente koder forsvinner etter en stund med feilfri kjøring
+        if (this._sinceClear > 60) [...this.permanent].forEach(c => { if (!f.has(c)) this.permanent.delete(c); });
+      }
+    }
+  }
+
+  /* =================================================================
+   * OBD2-ADAPTER VIA WEB BLUETOOTH (OBDLink CX og andre ELM327 BLE)
+   * ================================================================= */
+
+  // Kjente BLE-tjenester for OBD-adaptere (OBDLink CX bruker FFF0)
+  const BLE_SERVICES = [
+    "0000fff0-0000-1000-8000-00805f9b34fb",
+    "0000ffe0-0000-1000-8000-00805f9b34fb",
+    "000018f0-0000-1000-8000-00805f9b34fb",
+    "e7810a71-73ae-499d-8c15-faa9aef0c3f2",
+    "49535343-fe7d-4ae5-8fa9-9fafd205e455"
+  ];
+
+  const PROTOCOLS = {
+    1: "SAE J1850 PWM", 2: "SAE J1850 VPW", 3: "ISO 9141-2 (K-linje)",
+    4: "ISO 14230 KWP2000 (K-linje, 5 baud)", 5: "ISO 14230 KWP2000 (K-linje, rask)",
+    6: "CAN 11-bit 500 kbit/s", 7: "CAN 29-bit 500 kbit/s", 8: "CAN 11-bit 250 kbit/s", 9: "CAN 29-bit 250 kbit/s"
+  };
+
+  class ObdSource {
+    constructor() {
+      this.kind = "obd";
+      this.name = "OBD2-adapter";
+      this.statusListeners = [];
+      this.device = null;
+      this.rx = null; this.tx = null;
+      this._queue = Promise.resolve();
+      this._buf = "";
+      this._resolve = null;
+      this._discard = false;
+      this.protocol = 0;
+      this.adapter = "";
+      this.supported = [];
+      this._onNotify = this._onNotify.bind(this);
+    }
+
+    onStatus(cb) { this.statusListeners.push(cb); }
+    _status(state, text) { this.statusListeners.forEach(cb => cb({ state, text })); }
+
+    get isCan() { return this.protocol >= 6; }
+    get _parseOpts() { return { can: this.isCan, can29: this.protocol === 7 || this.protocol === 9 }; }
+
+    async connect() {
+      if (!navigator.bluetooth) {
+        throw new Error("Denne nettleseren har ikke Bluetooth-støtte. På iPhone: bruk Bluefy. På PC og Android: bruk Chrome eller Edge.");
+      }
+      this._status("kobler", "Velg adapter…");
+      let device;
+      try {
+        device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: BLE_SERVICES });
+      } catch (e) {
+        this._status("av", "Ikke tilkoblet");
+        throw new Error("Ingen adapter ble valgt.");
+      }
+      this.device = device;
+      device.addEventListener("gattserverdisconnected", () => {
+        this.rx = this.tx = null;
+        this._status("av", "Adapteren ble koblet fra");
+      });
+
+      try {
+        this._status("kobler", "Kobler til " + (device.name || "adapter") + "…");
+        const server = await device.gatt.connect();
+        await this._findCharacteristics(server);
+        await this.rx.startNotifications();
+        this.rx.addEventListener("characteristicvaluechanged", this._onNotify);
+
+        this._status("kobler", "Starter adapteren…");
+        await this._cmd("ATZ", 5000).catch(() => {});
+        await sleep(300);
+        for (const c of ["ATE0", "ATL0", "ATS1", "ATH1", "ATAT1", "ATSP0"]) await this._cmd(c);
+        this.adapter = (await this._cmd("ATI")).trim();
+        const sti = (await this._cmd("STI").catch(() => "?")).trim();
+        if (sti && sti !== "?") this.adapter = sti;
+
+        this._status("kobler", "Søker etter bilens protokoll…");
+        const r = await this._cmd("0100", 20000);
+        const dp = (await this._cmd("ATDPN")).trim().toUpperCase().replace(/^A/, "");
+        this.protocol = parseInt(dp, 16) || 0;
+        if (this.protocol > 9) this.protocol = 6; // brukerdefinert CAN – behandles som 11-bit
+        const first = parseResponse(r, this._parseOpts);
+        if (!first.ecus.length) {
+          throw new Error("Fikk ikke kontakt med bilen. Sjekk at tenningen er på og at adapteren sitter godt i OBD-uttaket.");
+        }
+        this.supported = await this._readSupported(first);
+        this._status("tilkoblet", (device.name || "Adapter") + " · " + (PROTOCOLS[this.protocol] || "OBD2"));
+      } catch (e) {
+        this.disconnect();
+        this._status("feil", "Tilkobling feilet");
+        throw e;
+      }
+    }
+
+    disconnect() {
+      try { if (this.device && this.device.gatt.connected) this.device.gatt.disconnect(); } catch (e) { /* ignorer */ }
+      this.rx = this.tx = null;
+      this._status("av", "Ikke tilkoblet");
+    }
+
+    async _findCharacteristics(server) {
+      const services = await server.getPrimaryServices();
+      for (const svc of services) {
+        let rx = null, tx = null;
+        for (const ch of await svc.getCharacteristics()) {
+          const p = ch.properties;
+          if (!rx && (p.notify || p.indicate)) rx = ch;
+          if (!tx && (p.write || p.writeWithoutResponse)) tx = ch;
+        }
+        if (rx && tx) { this.rx = rx; this.tx = tx; return; }
+      }
+      throw new Error("Fant ikke OBD-tjenesten på enheten. Er det riktig adapter?");
+    }
+
+    _onNotify(e) {
+      const v = e.target.value;
+      this._buf += new TextDecoder().decode(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+      let i;
+      while ((i = this._buf.indexOf(">")) >= 0) {
+        const out = this._buf.slice(0, i).replace(/\0/g, "");
+        this._buf = this._buf.slice(i + 1);
+        if (this._discard) { this._discard = false; continue; }
+        if (this._resolve) {
+          const r = this._resolve;
+          this._resolve = null;
+          clearTimeout(this._timer);
+          r(out);
+        }
+      }
+    }
+
+    async _write(text) {
+      const bytes = new TextEncoder().encode(text);
+      for (let i = 0; i < bytes.length; i += 20) {
+        const chunk = bytes.slice(i, i + 20);
+        if (this.tx.properties.writeWithoutResponse && this.tx.writeValueWithoutResponse) await this.tx.writeValueWithoutResponse(chunk);
+        else await this.tx.writeValue(chunk);
+      }
+    }
+
+    // Send én kommando. Kommandoene går i kø, så de aldri blandes.
+    _cmd(cmd, timeout) {
+      const run = () => new Promise((resolve, reject) => {
+        if (!this.tx) { reject(new Error("Adapteren er ikke tilkoblet.")); return; }
+        this._buf = "";
+        this._resolve = resolve;
+        this._timer = setTimeout(() => {
+          this._resolve = null;
+          this._discard = true;
+          reject(new Error("Adapteren svarte ikke (" + cmd + ")."));
+        }, timeout || 4000);
+        this._write(cmd + "\r").catch(e => { clearTimeout(this._timer); this._resolve = null; reject(e); });
+      });
+      const p = this._queue.then(run, run);
+      this._queue = p.catch(() => {});
+      return p;
+    }
+
+    async _request(cmd, timeout, opts) {
+      return parseResponse(await this._cmd(cmd, timeout), Object.assign({}, this._parseOpts, opts));
+    }
+
+    // Finn første melding (fra motorstyringen først) som starter med gitte byte
+    _find(res, prefix) {
+      for (const ecu of res.ecus) {
+        for (const m of ecu.msgs) {
+          if (prefix.every((b, i) => m[i] === b)) return m;
+        }
+      }
+      return null;
+    }
+
+    async _readSupported(first) {
+      const sup = new Set();
+      let res = first;
+      for (let base = 0x00; base <= 0xC0; base += 0x20) {
+        if (base > 0) res = await this._request("01" + hex2(base));
+        let any = false, more = false;
+        res.ecus.forEach(ecu => ecu.msgs.forEach(m => {
+          if (m[0] !== 0x41 || m[1] !== base || m.length < 6) return;
+          any = true;
+          for (let i = 0; i < 32; i++) {
+            if (m[2 + (i >> 3)] & (0x80 >> (i & 7))) sup.add(base + i + 1);
+          }
+          if (m[5] & 1) more = true;
+        }));
+        if (!any || !more) break;
+      }
+      return [...sup].filter(p => p % 0x20 !== 0).sort((a, b) => a - b);
+    }
+
+    getSupportedPids() { return Promise.resolve(this.supported.slice()); }
+
+    async readPids(pids) {
+      const out = {};
+      for (const pid of pids) {
+        const def = PIDS[pid];
+        try {
+          const m = this._find(await this._request("01" + hex2(pid)), [0x41, pid]);
+          out[pid] = m && def ? def.f(m.slice(2)) : null;
+        } catch (e) { out[pid] = null; }
+      }
+      return out;
+    }
+
+    async readVoltage() {
+      try {
+        const v = parseFloat((await this._cmd("ATRV")).replace(/[^0-9.]/g, ""));
+        return isNaN(v) ? null : v;
+      } catch (e) { return null; }
+    }
+
+    async readStatus() {
+      const m = this._find(await this._request("0101"), [0x41, 0x01]);
+      return m ? decodeStatus(m.slice(2)) : null;
+    }
+
+    async _readDtcMode(mode, resp) {
+      let res;
+      try { res = await this._request(mode, 6000); } catch (e) { return []; }
+      const codes = new Set();
+      res.ecus.forEach(ecu => ecu.msgs.forEach(m => {
+        if (m[0] !== resp) return;
+        const bytes = this.isCan ? m.slice(2) : m.slice(1);
+        for (let i = 0; i + 1 < bytes.length; i += 2) {
+          if (bytes[i] || bytes[i + 1]) codes.add(decodeDtc(bytes[i], bytes[i + 1]));
+        }
+      }));
+      return [...codes];
+    }
+
+    async readDTCs() {
+      return {
+        stored: await this._readDtcMode("03", 0x43),
+        pending: await this._readDtcMode("07", 0x47),
+        permanent: await this._readDtcMode("0A", 0x4A)
+      };
+    }
+
+    async clearDTCs() {
+      const res = await this._request("04", 8000);
+      if (!this._find(res, [0x44])) throw new Error("Bilen godtok ikke slettingen. Tenningen må være på og motoren av.");
+    }
+
+    async readFreezeFrame() {
+      const head = this._find(await this._request("020200"), [0x42, 0x02, 0x00]);
+      if (!head || !(head[3] || head[4])) return null;
+      const values = {};
+      for (const pid of [0x04, 0x05, 0x06, 0x07, 0x0B, 0x0C, 0x0D, 0x0F, 0x10, 0x11]) {
+        try {
+          const m = this._find(await this._request("02" + hex2(pid) + "00"), [0x42, pid, 0x00]);
+          if (m) values[pid] = PIDS[pid].f(m.slice(3));
+        } catch (e) { /* ikke støttet */ }
+      }
+      return { dtc: decodeDtc(head[3], head[4]), values };
+    }
+
+    // Modus 09: samler databyte fra alle ECU-er
+    async _mode09(pid) {
+      let res;
+      try { res = await this._request("09" + hex2(pid), 6000); } catch (e) { return []; }
+      return res.ecus.map(ecu => {
+        const bytes = [];
+        ecu.msgs.forEach(m => {
+          if (m[0] === 0x49 && m[1] === pid) bytes.push(...m.slice(3));
+        });
+        return bytes;
+      }).filter(b => b.length);
+    }
+
+    async readVehicleInfo() {
+      const ascii = (bytes) => bytes.filter(b => b >= 0x20 && b < 0x7F).map(b => String.fromCharCode(b)).join("").trim();
+      const vinBytes = (await this._mode09(0x02))[0] || [];
+      const vin = ascii(vinBytes).replace(/[^A-HJ-NPR-Z0-9]/g, "").slice(-17);
+      const ecuNames = (await this._mode09(0x0A)).map(ascii).filter(Boolean);
+      const calIds = [];
+      (await this._mode09(0x04)).forEach(b => {
+        for (let i = 0; i < b.length; i += 16) { const s = ascii(b.slice(i, i + 16)); if (s) calIds.push(s); }
+      });
+      return { vin: vin.length === 17 ? vin : "", ecuNames, calIds, protocol: PROTOCOLS[this.protocol] || "Ukjent", adapter: this.adapter };
+    }
+
+    canScanModules() { return this.protocol === 6; }
+
+    /*
+     * BMW-styreenheter via D-CAN med utvidet adressering:
+     *   avsender 0x6F1 (oss), første databyte = styreenhetens adresse,
+     *   svar kommer fra 0x600 + adresse.
+     * Vi sender KUN UDS 0x19 02 0C (les feilkoder, lagrede og ventende).
+     */
+    async scanModules(addrs, onProgress, isCancelled) {
+      if (!this.canScanModules()) {
+        throw new Error("Skanning av styreenheter krever D-CAN (BMW fra ca. 2007). Denne bilen bruker " + (PROTOCOLS[this.protocol] || "en annen protokoll") + ".");
+      }
+      const out = [];
+      try {
+        for (const c of ["ATSH6F1", "ATFCSH6F1", "ATFCSM1", "ATST64"]) await this._cmd(c);
+        const cea = await this._cmd("ATCEA00");
+        if (cea.includes("?")) throw new Error("Adapteren støtter ikke BMW-adressering (ATCEA).");
+
+        for (let i = 0; i < addrs.length; i++) {
+          if (isCancelled && isCancelled()) break;
+          const a = hex2(addrs[i]);
+          onProgress && onProgress(i + 1, addrs.length, addrs[i]);
+          await this._cmd("ATCEA" + a);
+          await this._cmd("ATFCSD" + a + "300000");
+          await this._cmd("ATCRA6" + a);
+
+          let res = await this._request("19020C", 5000, { extended: true }).catch(() => null);
+          if (res && this._find(res, [0x7F, 0x19, 0x78])) {
+            // Styreenheten ba om mer tid – prøv igjen med lengre ventetid
+            await this._cmd("ATSTFF");
+            res = await this._request("19020C", 8000, { extended: true }).catch(() => null);
+            await this._cmd("ATST64");
+          }
+          if (!res || !res.ecus.length) continue;
+
+          const ok = this._find(res, [0x59, 0x02]);
+          if (ok) {
+            const dtcs = [];
+            for (let j = 3; j + 3 < ok.length; j += 4) {
+              dtcs.push({ code: hex2(ok[j]) + hex2(ok[j + 1]) + hex2(ok[j + 2]), status: ok[j + 3] });
+            }
+            out.push({ addr: addrs[i], dtcs });
+          } else {
+            const neg = this._find(res, [0x7F, 0x19]);
+            out.push({ addr: addrs[i], dtcs: [], error: neg ? "Styreenheten avviste forespørselen (kode " + hex2(neg[2]) + ")" : "Uventet svar" });
+          }
+        }
+      } finally {
+        // Tilbake til vanlig OBD2-oppsett
+        for (const c of ["ATCEA", "ATCRA", "ATFCSM0", "ATSH7DF", "ATST32"]) await this._cmd(c).catch(() => {});
+      }
+      return out;
+    }
+  }
+
+  window.SimulatedSource = SimulatedSource;
+  window.ObdSource = ObdSource;
+})();

@@ -11,9 +11,10 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 
 ## Architecture
 - **No build step, no dependencies.** Plain HTML/CSS/JS. Keep it that way unless the owner agrees otherwise.
-- `index.html` – all views (dashboard, dtc, lookup, innstillinger), hash routing.
-- `js/app.js` – gauges (SVG), views, DTC list, lookup, settings.
-- `js/datasources.js` – data source interface. `SimulatedSource` works today. `ObdSource` is a stub to be implemented with **Web Bluetooth** (ELM327 commands are listed in the file comments).
+- `index.html` – all views (dashboard, dtc, live, bil, lookup, innstillinger), hash routing.
+- `js/obd.js` – pure helpers: mode 01 PID table, DTC decoding, readiness monitors, BMW module address list, VIN decode, ELM327 response parser (ATH1/ATS1, ISO-TP reassembly, BMW extended addressing).
+- `js/app.js` – gauges (SVG), polling loop (paused during diagnostics), views, DTC/module scan, live data, vehicle info, report.
+- `js/datasources.js` – `SimulatedSource` and `ObdSource` (Web Bluetooth → ELM327/OBDLink CX) with the same interface (documented at the top of the file).
 - `js/dtc-database.js` – DTC explanations in Norwegian + `explainDtcStructure()`.
 - `start.ps1` / `Start appen.bat` – local PowerShell web server for the Windows PC (localhost:8080).
 
@@ -28,8 +29,12 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 - **Read-only.** Only OBD2 mode 01/03/04 (04 = clear DTCs, only on explicit user action) and read-only BMW UDS requests (e.g. 0x22 ReadDataByIdentifier).
 - **Never** send coding/flashing/write requests (UDS 0x2E, 0x31 routines, 0x34–0x37, 0x3B, security access 0x27). For coding the owner uses BimmerCode.
 
+## Done (v1.0)
+- `ObdSource` via Web Bluetooth, auto protocol, supported-PID detection, live data, DTCs 03/07/0A, freeze frame 02, readiness 0101, VIN/ECU name/cal ID 09, clear 04.
+- BMW module scan over D-CAN (protocol 6): header 6F1, ATCEA <addr>, flow control ATFCSH/ATFCSD/ATFCSM1, filter ATCRA 6<addr>, request **UDS 19 02 0C only**. Tested against a mock adapter, **not yet on a real car**.
+
 ## Roadmap
-1. Implement `ObdSource` (Web Bluetooth → OBDLink CX): RPM 010C, coolant 0105, voltage ATRV, speed 010D, load 0104, MIL 0101, DTCs 03, clear 04.
-2. Settings: choose Simulator / OBD2 adapter, connect button, connection status.
+1. Test v1.0 on the real cars (F20 and i4) and fix what the real adapter does differently.
+2. Explanations for BMW module fault codes (6-hex-digit codes).
 3. Later: i4 high-voltage battery data (SoC, voltage, temps, cell min/max, SoH if the BMW DIDs can be found) – uncertain, research needed.
 4. Later maybe: wrap as a native iOS app with Capacitor.

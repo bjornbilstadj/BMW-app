@@ -1,26 +1,28 @@
-# 1-serie Diagnose
+# BMW Diagnose
 
-En mobiltilpasset diagnoseapp for BMW 1-serie. Foreløpig kjører den med simulerte bildata.
+En mobiltilpasset diagnoseapp for BMW-er med OBD-uttak. Kobles til **OBDLink CX** (eller en annen ELM327-adapter med Bluetooth LE), eller kjøres med innebygd simulator.
 
-## Starte appen
+## Hva den kan
+- **Dashboard:** turtall, kjølevæske, batterispenning, hastighet, motorlast.
+- **Feilkoder:** lagrede, ventende og permanente motorkoder, fryseramme og sletting av motorkoder.
+- **Alle styreenheter:** skanner BMW-styreenheter (airbag, DSC, girkasse, lys, klima osv.) på biler med D-CAN (ca. 2007 og nyere).
+- **Live-data:** alle målinger bilen støtter, med favoritter.
+- **Bilinfo:** VIN, årsmodell, beredskapstester (EU-kontroll), protokoll og adapter, og en diagnoserapport du kan kopiere.
 
-Dobbeltklikk på **`Start appen.bat`**. Appen åpnes i nettleseren på `http://localhost:8080`.
-Lukk det svarte vinduet for å stoppe appen.
+Appen **leser bare** data. Den koder, programmerer og endrer ingenting i bilen.
 
-Ingen installasjon er nødvendig. Appen bruker bare HTML, CSS og JavaScript, og serveren kjører med PowerShell, som allerede finnes i Windows.
+## Bruke appen
+- **I bilen (iPhone):** åpne nettadressen til GitHub Pages i **Bluefy** (Safari har ikke Bluetooth for nettsider).
+- **PC / Android:** bruk Chrome eller Edge.
+- **Lokalt på PC:** dobbeltklikk `Start appen.bat` (åpner `http://localhost:8080`). Merk: lokal kopi oppdateres ikke automatisk.
 
-## Innhold
-
+## Filer
 | Fil | Hva den gjør |
 |---|---|
 | `index.html` | Sidene i appen |
 | `css/style.css` | Design og farger |
-| `js/app.js` | Målere, navigasjon, feilkodesider |
-| `js/datasources.js` | Simulatoren, og plassen der OBD2-adapteren skal kobles inn |
+| `js/obd.js` | OBD-kunnskap: måleverdier, feilkoder, BMW-styreenheter, tolking av adaptersvar |
+| `js/datasources.js` | Simulatoren og Bluetooth-tilkoblingen til adapteren |
+| `js/app.js` | Målere, navigasjon og alle sidene |
 | `js/dtc-database.js` | Feilkoder med norske forklaringer |
 | `start.ps1` / `Start appen.bat` | Starter den lokale webserveren |
-
-## Videre: OBD2-adapter
-
-Klassen `ObdSource` i `js/datasources.js` er klargjort for en ELM327-basert adapter via
-Web Bluetooth (BLE-adapter) eller Web Serial (USB-adapter) i Chrome eller Edge.

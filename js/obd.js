@@ -1,0 +1,250 @@
+/*
+ * OBD-KUNNSKAP
+ * ------------
+ * Rene hjelpefunksjoner og tabeller som både simulatoren og den ekte
+ * adapteren bruker: måleverdier (PID-er), avkoding av feilkoder,
+ * beredskapstester, BMW-styreenheter, VIN-tolkning og tolking av
+ * svar fra en ELM327-kompatibel adapter (OBDLink CX).
+ *
+ * SIKKERHET: Denne appen er KUN LESENDE.
+ *   Tillatt:  OBD2 modus 01, 02, 03, 07, 09, 0A, og 04 (slett motorkoder,
+ *             bare når brukeren selv ber om det).
+ *             BMW UDS 0x19 (les feilkoder) og 0x22 (les data).
+ *   ALDRI:    0x2E (skriv), 0x31 (rutiner), 0x34–0x37 (flashing),
+ *             0x3B, 0x27 (sikkerhetstilgang), 0x14 (slett modulkoder).
+ */
+(function () {
+  "use strict";
+
+  const u16 = (d) => d[0] * 256 + d[1];
+
+  /* ---------------------------------------------------------------
+   * MÅLEVERDIER (OBD2 modus 01)
+   * group: motor | drivstoff | luft | eksos | el | tur
+   * ------------------------------------------------------------- */
+  const FUEL_TYPES = {
+    1: "Bensin", 2: "Metanol", 3: "Etanol", 4: "Diesel", 5: "LPG", 6: "CNG",
+    8: "Elektrisk", 9: "Bi-fuel bensin", 16: "Hybrid bensin", 17: "Hybrid etanol",
+    18: "Hybrid diesel", 19: "Hybrid elektrisk", 20: "Hybrid blandet", 21: "Hybrid regenerativ"
+  };
+
+  const PIDS = {
+    0x04: { name: "Motorlast", unit: "%", group: "motor", dec: 0, f: d => d[0] * 100 / 255 },
+    0x05: { name: "Kjølevæsketemperatur", unit: "°C", group: "motor", dec: 0, f: d => d[0] - 40 },
+    0x06: { name: "Drivstoffjustering kort, bank 1", unit: "%", group: "drivstoff", dec: 1, f: d => (d[0] - 128) * 100 / 128 },
+    0x07: { name: "Drivstoffjustering lang, bank 1", unit: "%", group: "drivstoff", dec: 1, f: d => (d[0] - 128) * 100 / 128 },
+    0x08: { name: "Drivstoffjustering kort, bank 2", unit: "%", group: "drivstoff", dec: 1, f: d => (d[0] - 128) * 100 / 128 },
+    0x09: { name: "Drivstoffjustering lang, bank 2", unit: "%", group: "drivstoff", dec: 1, f: d => (d[0] - 128) * 100 / 128 },
+    0x0A: { name: "Drivstofftrykk", unit: "kPa", group: "drivstoff", dec: 0, f: d => d[0] * 3 },
+    0x0B: { name: "Innsugstrykk (MAP)", unit: "kPa", group: "luft", dec: 0, f: d => d[0] },
+    0x0C: { name: "Turtall", unit: "o/min", group: "motor", dec: 0, f: d => u16(d) / 4 },
+    0x0D: { name: "Hastighet", unit: "km/t", group: "tur", dec: 0, f: d => d[0] },
+    0x0E: { name: "Tenningsforskudd", unit: "°", group: "motor", dec: 1, f: d => d[0] / 2 - 64 },
+    0x0F: { name: "Innsugsluft-temperatur", unit: "°C", group: "luft", dec: 0, f: d => d[0] - 40 },
+    0x10: { name: "Luftmasse (MAF)", unit: "g/s", group: "luft", dec: 1, f: d => u16(d) / 100 },
+    0x11: { name: "Gasspjeld", unit: "%", group: "luft", dec: 0, f: d => d[0] * 100 / 255 },
+    0x1F: { name: "Tid siden motorstart", unit: "s", group: "tur", dec: 0, f: d => u16(d) },
+    0x21: { name: "Kjørt med motorlampe tent", unit: "km", group: "tur", dec: 0, f: d => u16(d) },
+    0x22: { name: "Rail-trykk (relativt)", unit: "kPa", group: "drivstoff", dec: 0, f: d => u16(d) * 0.079 },
+    0x23: { name: "Rail-trykk", unit: "bar", group: "drivstoff", dec: 0, f: d => u16(d) * 10 / 100 },
+    0x2C: { name: "EGR kommandert", unit: "%", group: "eksos", dec: 0, f: d => d[0] * 100 / 255 },
+    0x2F: { name: "Drivstoffnivå", unit: "%", group: "drivstoff", dec: 0, f: d => d[0] * 100 / 255 },
+    0x31: { name: "Kjørt siden koder ble slettet", unit: "km", group: "tur", dec: 0, f: d => u16(d) },
+    0x33: { name: "Lufttrykk (barometer)", unit: "kPa", group: "luft", dec: 0, f: d => d[0] },
+    0x3C: { name: "Katalysatortemperatur, bank 1", unit: "°C", group: "eksos", dec: 0, f: d => u16(d) / 10 - 40 },
+    0x42: { name: "Spenning styreenhet", unit: "V", group: "el", dec: 2, f: d => u16(d) / 1000 },
+    0x43: { name: "Absolutt last", unit: "%", group: "motor", dec: 0, f: d => u16(d) * 100 / 255 },
+    0x44: { name: "Lambda kommandert", unit: "λ", group: "eksos", dec: 3, f: d => u16(d) * 2 / 65536 },
+    0x45: { name: "Gasspjeld relativt", unit: "%", group: "luft", dec: 0, f: d => d[0] * 100 / 255 },
+    0x46: { name: "Utetemperatur", unit: "°C", group: "tur", dec: 0, f: d => d[0] - 40 },
+    0x49: { name: "Gasspedal", unit: "%", group: "motor", dec: 0, f: d => d[0] * 100 / 255 },
+    0x4C: { name: "Gasspjeld kommandert", unit: "%", group: "luft", dec: 0, f: d => d[0] * 100 / 255 },
+    0x4D: { name: "Tid med motorlampe tent", unit: "min", group: "tur", dec: 0, f: d => u16(d) },
+    0x4E: { name: "Tid siden koder ble slettet", unit: "min", group: "tur", dec: 0, f: d => u16(d) },
+    0x51: { name: "Drivstofftype", unit: "", group: "drivstoff", text: true, f: d => FUEL_TYPES[d[0]] || `Type ${d[0]}` },
+    0x52: { name: "Etanolandel", unit: "%", group: "drivstoff", dec: 0, f: d => d[0] * 100 / 255 },
+    0x5A: { name: "Gasspedal relativt", unit: "%", group: "motor", dec: 0, f: d => d[0] * 100 / 255 },
+    0x5B: { name: "Høyvoltsbatteri gjenstående", unit: "%", group: "el", dec: 0, f: d => d[0] * 100 / 255 },
+    0x5C: { name: "Motoroljetemperatur", unit: "°C", group: "motor", dec: 0, f: d => d[0] - 40 },
+    0x5E: { name: "Drivstofforbruk", unit: "l/t", group: "drivstoff", dec: 1, f: d => u16(d) / 20 },
+    0x61: { name: "Ønsket motormoment", unit: "%", group: "motor", dec: 0, f: d => d[0] - 125 },
+    0x62: { name: "Faktisk motormoment", unit: "%", group: "motor", dec: 0, f: d => d[0] - 125 },
+    0x63: { name: "Referansemoment", unit: "Nm", group: "motor", dec: 0, f: d => u16(d) },
+    0xA6: { name: "Kilometerstand", unit: "km", group: "tur", dec: 0, f: d => ((d[0] * 16777216) + (d[1] << 16) + (d[2] << 8) + d[3]) / 10 }
+  };
+
+  const PID_GROUPS = {
+    motor: "Motor", drivstoff: "Drivstoff", luft: "Luftinntak",
+    eksos: "Eksos og utslipp", el: "Elektrisk", tur: "Tur og kjørelengde"
+  };
+
+  function formatPid(pid, v) {
+    const p = PIDS[pid];
+    if (v === null || v === undefined) return "–";
+    if (!p || p.text) return String(v);
+    return Number(v).toLocaleString("nb-NO", { minimumFractionDigits: p.dec, maximumFractionDigits: p.dec });
+  }
+
+  /* ---------------------------------------------------------------
+   * FEILKODER
+   * ------------------------------------------------------------- */
+  // To byte -> "P0171"
+  function decodeDtc(a, b) {
+    const letter = "PCBU"[a >> 6];
+    const hex = (n) => n.toString(16).toUpperCase();
+    return letter + ((a >> 4) & 3) + hex(a & 0xF) + hex(b >> 4) + hex(b & 0xF);
+  }
+
+  // Statusbyte fra BMW-styreenhet (UDS 0x19)
+  function udsStatusText(s) {
+    if (s & 0x01) return { key: "aktiv", text: "Aktiv nå" };
+    if (s & 0x08) return { key: "lagret", text: "Lagret" };
+    if (s & 0x04) return { key: "ventende", text: "Ventende" };
+    return { key: "historikk", text: "Historikk" };
+  }
+
+  /* ---------------------------------------------------------------
+   * BEREDSKAPSTESTER (modus 01 PID 01)
+   * ------------------------------------------------------------- */
+  const MONITORS_SPARK = ["Katalysator", "Oppvarmet katalysator", "Fordampningsanlegg (EVAP)", "Sekundærluft",
+    "Klimaanlegg-kjølemiddel", "Lambdasonde", "Lambdasonde-varmer", "EGR / VVT"];
+  const MONITORS_DIESEL = ["NMHC-katalysator", "NOx / SCR (AdBlue)", null, "Ladetrykk",
+    null, "Eksosgassensor", "Partikkelfilter (DPF)", "EGR / VVT"];
+
+  function decodeStatus(d) {
+    const [A, B, C, D] = d;
+    const diesel = !!(B & 0x08);
+    const monitors = [];
+    const common = ["Feiltenning", "Drivstoffsystem", "Komponenter"];
+    common.forEach((name, i) => {
+      if (B & (1 << i)) monitors.push({ name, complete: !(B & (1 << (i + 4))) });
+    });
+    const names = diesel ? MONITORS_DIESEL : MONITORS_SPARK;
+    names.forEach((name, i) => {
+      if (name && (C & (1 << i))) monitors.push({ name, complete: !(D & (1 << i)) });
+    });
+    return { mil: !!(A & 0x80), dtcCount: A & 0x7F, diesel, monitors };
+  }
+
+  /* ---------------------------------------------------------------
+   * BMW-STYREENHETER (diagnoseadresser på D-CAN)
+   * Gjelder E-serie med D-CAN (ca. 2007+), F-serie og G-serie.
+   * Navnene er de vanligste; enkelte adresser brukes ulikt mellom modeller.
+   * ------------------------------------------------------------- */
+  const BMW_MODULES = {
+    0x00: { short: "JBE/ZGM", name: "Karosseri / sentral gateway" },
+    0x01: { short: "ACSM", name: "Airbag og kollisjonssikkerhet" },
+    0x02: { short: "SZL", name: "Rattstamme (blinklys, vindusvisker)" },
+    0x07: { short: "SME", name: "Høyvoltsbatteri (elbil/hybrid)" },
+    0x10: { short: "ZGM", name: "Sentral gateway" },
+    0x12: { short: "DME/DDE", name: "Motorstyring" },
+    0x13: { short: "DME2", name: "Motorstyring 2" },
+    0x17: { short: "EKPS", name: "Drivstoffpumpe" },
+    0x18: { short: "EGS", name: "Girkasse" },
+    0x29: { short: "DSC", name: "Bremser, ABS og stabilitet" },
+    0x30: { short: "EPS", name: "Elektrisk servostyring" },
+    0x40: { short: "CAS/FEM/BDC", name: "Tilgang, nøkkel og karosseri" },
+    0x56: { short: "FZD", name: "Takfunksjoner" },
+    0x5D: { short: "KAFAS", name: "Kamera / førerassistanse" },
+    0x60: { short: "KOMBI", name: "Instrumentpanel" },
+    0x63: { short: "HU", name: "Infotainment / navigasjon" },
+    0x64: { short: "PDC", name: "Parkeringssensorer" },
+    0x72: { short: "FRM", name: "Lys (fotromsmodul)" },
+    0x78: { short: "IHKA", name: "Klimaanlegg" }
+  };
+
+  function moduleInfo(addr) {
+    return BMW_MODULES[addr] || { short: "0x" + hex2(addr), name: "Styreenhet 0x" + hex2(addr) };
+  }
+
+  /* ---------------------------------------------------------------
+   * VIN
+   * ------------------------------------------------------------- */
+  const WMI = {
+    WBA: "BMW", WBS: "BMW M", WBY: "BMW i", WBX: "BMW (SUV)", "5UX": "BMW (USA)",
+    "5YM": "BMW M (USA)", "4US": "BMW (USA)", WMW: "MINI"
+  };
+  function decodeVin(vin) {
+    if (!vin || vin.length !== 17) return null;
+    const yc = vin[9];
+    const codes = "ABCDEFGHJKLMNPRSTVWXY123456789";
+    let year = null;
+    const i = codes.indexOf(yc);
+    if (i >= 0) {
+      year = 2010 + i;
+      if (year > new Date().getFullYear() + 1) year -= 30;
+    }
+    return { maker: WMI[vin.slice(0, 3)] || "Ukjent produsent", year, serial: vin.slice(10) };
+  }
+
+  /* ---------------------------------------------------------------
+   * TOLKING AV ADAPTERSVAR (ELM327 med ATH1 og ATS1)
+   * Returnerer { error, ecus: [{ id, msgs: [[byte, ...], ...] }] }
+   *   - CAN: hver melding er satt sammen fra ISO-TP-rammer.
+   *   - K-linje / J1850: hver linje er en melding (uten header og sjekksum).
+   * ------------------------------------------------------------- */
+  const ERRORS = ["NO DATA", "CAN ERROR", "UNABLE TO CONNECT", "BUS ERROR", "BUS BUSY", "STOPPED",
+    "BUFFER FULL", "DATA ERROR", "FB ERROR", "LV RESET", "ACT ALERT", "ERR"];
+
+  function hex2(n) { return n.toString(16).toUpperCase().padStart(2, "0"); }
+
+  function parseResponse(text, opts) {
+    const o = opts || {};
+    const lines = String(text).split(/[\r\n]+/).map(l => l.trim()).filter(Boolean);
+    const ecus = new Map();
+    const pending = new Map();
+    let error = null;
+
+    const ecu = (id) => {
+      if (!ecus.has(id)) ecus.set(id, { id, msgs: [] });
+      return ecus.get(id);
+    };
+
+    for (const line of lines) {
+      const up = line.toUpperCase();
+      if (up.startsWith("SEARCHING") || up.startsWith("BUS INIT")) continue;
+      if (up === "?" || ERRORS.some(e => up.includes(e))) { error = error || up; continue; }
+      const tokens = up.split(/\s+/);
+      if (!tokens.every(t => /^[0-9A-F]+$/.test(t))) continue;
+
+      if (o.can) {
+        let id, data;
+        if (tokens[0].length === 3) { id = tokens[0]; data = tokens.slice(1); }
+        else if (o.can29 && tokens.length > 4) { id = tokens.slice(0, 4).join(""); data = tokens.slice(4); }
+        else continue;
+        data = data.map(t => parseInt(t, 16));
+        // BMW utvidet adressering: første byte er mottakeradressen (F1 = oss)
+        if (o.extended && data[0] === 0xF1 && (data[1] >> 4) <= 3) data = data.slice(1);
+        if (!data.length) continue;
+        const type = data[0] >> 4;
+        if (type === 0) {
+          const len = data[0] & 0x0F;
+          ecu(id).msgs.push(data.slice(1, 1 + len));
+        } else if (type === 1) {
+          const len = ((data[0] & 0x0F) << 8) | data[1];
+          pending.set(id, { len, bytes: data.slice(2) });
+        } else if (type === 2) {
+          const p = pending.get(id);
+          if (!p) continue;
+          p.bytes.push(...data.slice(1));
+          if (p.bytes.length >= p.len) { ecu(id).msgs.push(p.bytes.slice(0, p.len)); pending.delete(id); }
+        }
+      } else {
+        if (tokens.length < 5) continue;
+        const id = tokens.slice(0, 3).join("");
+        ecu(id).msgs.push(tokens.slice(3, -1).map(t => parseInt(t, 16)));
+      }
+    }
+    // Ufullstendige flerrammemeldinger tas med som de er
+    pending.forEach((p, id) => ecu(id).msgs.push(p.bytes));
+
+    const list = [...ecus.values()].sort((a, b) => a.id.localeCompare(b.id));
+    if (list.length) error = null;
+    return { error, ecus: list };
+  }
+
+  window.OBD = {
+    PIDS, PID_GROUPS, formatPid, decodeDtc, udsStatusText, decodeStatus,
+    BMW_MODULES, moduleInfo, decodeVin, parseResponse, hex2, FUEL_TYPES
+  };
+})();
