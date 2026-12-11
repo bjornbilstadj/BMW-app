@@ -892,7 +892,16 @@
    * ------------------------------------------------------------- */
   const CAR = window.CODING.cars.e90;
   const drawTop = CarViz.createCar($("carViz"));
-  const car3d = Car3D.createCar3D($("car3d"));
+  // Ny WebGL-bil (studiolys, speilgulv). Faller tilbake til den enkle canvas-bilen uten WebGL.
+  let car3d = null, PAINTS3D = Car3D.PAINTS;
+  try { car3d = window.Car3DGL && Car3DGL.createCarGL($("car3d")); } catch (e) { car3d = null; }
+  if (car3d) { PAINTS3D = Car3DGL.PAINTS; $("car3dWrap").classList.add("studio"); }
+  else {
+    const old = $("car3d"), fresh = old.cloneNode(false);   // ny canvas i tilfelle WebGL-konteksten ble opprettet
+    old.replaceWith(fresh);
+    car3d = Car3D.createCar3D(fresh);
+  }
+  const cssRgb = (rgb) => rgb.map(v => Math.round(v <= 1 ? v * 255 : v)).join(",");
   const drawCar = (st) => { drawTop(st); car3d.set(st); };
   let viewMode = store.get("carView") || "3d";
   function setViewMode(m) {
@@ -904,9 +913,9 @@
   function update3dLoop() { if (currentView === "koding" && viewMode === "3d") car3d.start(); else car3d.stop(); }
   $("viewMode").addEventListener("click", e => { const b = e.target.closest("[data-mode]"); if (b) setViewMode(b.dataset.mode); });
   $("camViews").addEventListener("click", e => { const b = e.target.closest("[data-cam]"); if (b) car3d.view(b.dataset.cam); });
-  const paintKey = store.get("carPaint") || "blaa";
-  $("paints").innerHTML = Object.entries(Car3D.PAINTS).map(([k, p]) =>
-    `<button data-paint="${k}" title="${p.name}" aria-label="Farge ${p.name}" class="${k === paintKey ? "active" : ""}" style="background:rgb(${p.rgb.join(",")})"></button>`).join("");
+  const paintKey = store.get("carPaint") || "sølv";
+  $("paints").innerHTML = Object.entries(PAINTS3D).map(([k, p]) =>
+    `<button data-paint="${k}" title="${p.name}" aria-label="Farge ${p.name}" class="${k === paintKey ? "active" : ""}" style="background:rgb(${cssRgb(p.rgb)})"></button>`).join("");
   car3d.setPaint(paintKey);
   $("paints").addEventListener("click", e => {
     const b = e.target.closest("[data-paint]"); if (!b) return;

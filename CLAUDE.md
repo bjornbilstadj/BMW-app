@@ -18,6 +18,7 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 - `js/dtc-database.js` – DTC explanations in Norwegian + `explainDtcStructure()`.
 - `js/carviz.js` – drawn car (top view, E90 proportions) + mini instrument cluster, driven by `set(state)`.
 - `js/car3d.js` – dependency-free 3D car (lofted low-poly sedan on canvas, painter's algorithm, drag to rotate, paint colours). Same `set(state)` as carviz; render loop only runs while `#koding` is visible in 3D mode.
+- `js/car3d-gl.js` (v1.6) – WebGL studio car used by default: body lofted from sections measured from an E90 side photo (profile functions deck/roofLine/yb), paint/clearcoat shader with softbox reflections, mirrored floor, glowing lights. `app.js` falls back to `car3d.js` when WebGL is missing (paint rgb here is 0–1, in car3d.js 0–255).
 - `js/coding.js` – 17 popular E90 coding options (simulation + BimmerCode checklist) and the blocked list.
 - `js/guides.js` – repair guides with own SVG drawings (`#veiledninger`, `#guide-<id>`).
 - `start.ps1` / `Start appen.bat` – local PowerShell web server for the Windows PC (localhost:8080).

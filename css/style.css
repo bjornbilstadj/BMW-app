@@ -480,3 +480,5 @@ select:focus, input:focus { outline: none; border-color: var(--accent); }
 .paints button.active { border-color: #fff; }
 .center { text-align: center; margin: 0; }
 @media (min-width: 640px) { #car3d { height: 340px; } }
+.car3d-wrap.studio #car3d { height: 300px; border-radius: 14px; background: radial-gradient(ellipse at 50% 30%, #2c3037 0%, #0c0d10 55%, #000 80%); }
+@media (min-width: 640px) { .car3d-wrap.studio #car3d { height: 380px; } }
