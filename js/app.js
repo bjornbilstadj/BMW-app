@@ -478,6 +478,32 @@
   }
   $("scanBtn").addEventListener("click", scanModules);
 
+  // Slett feilkoder i airbagstyringen (to trykk for å bekrefte)
+  let clearArmedAddr = null, clearArmTimer;
+  $("moduleList").addEventListener("click", async e => {
+    const btn = e.target.closest("[data-clear]");
+    if (!btn) return;
+    const addr = Number(btn.dataset.clear);
+    if (clearArmedAddr !== addr) {
+      clearArmedAddr = addr;
+      btn.textContent = "Trykk igjen for å slette airbagkodene";
+      clearTimeout(clearArmTimer);
+      clearArmTimer = setTimeout(() => { clearArmedAddr = null; btn.textContent = "Slett airbagkoder"; }, 4000);
+      return;
+    }
+    clearTimeout(clearArmTimer); clearArmedAddr = null;
+    if (needConnection()) return;
+    try {
+      const after = await withSpinner(btn, "Sletter…", () => withPause(() => source.clearBmwDtcs(addr)));
+      const mod = (last.modules || []).find(m => m.addr === addr);
+      if (mod) { mod.dtcs = after.dtcs; mod.error = after.error; }
+      renderModules(last.modules || [], false);
+      toast(after.dtcs.length
+        ? `Slettet, men ${after.dtcs.length === 1 ? "1 kode kom" : after.dtcs.length + " koder kom"} tilbake med en gang. Feilen er fortsatt der – se veiledningen.`
+        : "Airbagkodene er slettet. Airbaglampen skal slukke etter neste start.", 7000);
+    } catch (err) { toast(err.message, 6000); }
+  });
+
   function renderModules(res, cancelled) {
     last.modules = res;
     const withFaults = res.filter(m => m.dtcs.length).length;
@@ -496,7 +522,9 @@
       return `<li class="module ${n ? "has-faults" : ""}">
         <div class="module-head"><span class="module-short">${esc(info.short)}</span>
         <span class="dtc-main"><div class="dtc-title">${esc(info.name)}</div><div class="dtc-system">Adresse 0x${hex2(m.addr)}</div></span>${state}</div>
-        ${codes}${n && m.addr === 0x01 ? `<a class="module-guide" href="#guide-sbe">Airbaglampe? Se veiledning for setesensor ›</a>` : ""}</li>`;
+        ${codes}${n && m.addr === 0x01 ? `<a class="module-guide" href="#guide-sbe">Airbaglampe? Se veiledning for setesensor ›</a>` : ""}
+        ${n && window.OBD.CLEARABLE_MODULES.includes(m.addr) ? `<button class="btn danger small block clear-module" data-clear="${m.addr}">Slett airbagkoder</button>
+          <p class="muted small">Tenning på, motor av. Fiks feilen først – ellers kommer koden tilbake.</p>` : ""}</li>`;
     }).join("") || `<li class="card muted">Ingen styreenheter svarte.</li>`;
   }
 

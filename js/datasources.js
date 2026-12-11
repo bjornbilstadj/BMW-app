@@ -150,6 +150,13 @@
 
     canScanModules() { return true; }
 
+    async clearBmwDtcs(addr) {
+      if (!window.OBD.CLEARABLE_MODULES.includes(addr)) throw new Error("Sletting er bare tillatt i airbagstyringen.");
+      await sleep(900);
+      this.acsm = [];
+      return { dtcs: [] };
+    }
+
     // Simulert høyvoltsbatteri (omtrent som en i4 M50)
     async readBmwData(addr, dids, onProgress) {
       const be = (n, len) => { const out = []; for (let i = len - 1; i >= 0; i--) out.push((n >>> (8 * i)) & 0xFF); return out; };
@@ -176,8 +183,9 @@
     }
 
     async scanModules(addrs, onProgress, isCancelled) {
+      if (!this.acsm) this.acsm = [{ code: "930C34", status: 0x08 }];
       const present = {
-        0x00: [], 0x01: [], 0x12: this.faults.size ? [{ code: "1F2B01", status: 0x08 }] : [],
+        0x00: [], 0x01: this.acsm, 0x12: this.faults.size ? [{ code: "1F2B01", status: 0x08 }] : [],
         0x18: [], 0x29: [{ code: "5E2C30", status: 0x08 }], 0x30: [], 0x40: [], 0x60: [{ code: "801C20", status: 0x01 }],
         0x63: [], 0x72: [], 0x78: []
       };
@@ -555,8 +563,9 @@
     }
 
     // Én forespørsel til én styreenhet. SIKKERHET: kun 0x19 (les feilkoder) og 0x22 (les data).
-    async _bmwRequest(addr, req) {
-      if (!/^(19|22)[0-9A-F]*$/i.test(req)) throw new Error("Blokkert: appen sender bare lesekommandoer.");
+    async _bmwRequest(addr, req, allowClear) {
+      const isClear = /^14[0-9A-F]*$/i.test(req) && allowClear && window.OBD.CLEARABLE_MODULES.includes(addr);
+      if (!isClear && !/^(19|22)[0-9A-F]*$/i.test(req)) throw new Error("Blokkert: appen sender bare lese- og slettekommandoer.");
       if (this._bmwAddr !== addr) {
         const a = hex2(addr);
         await this._cmd("ATCEA" + a);
@@ -598,6 +607,27 @@
           if (res) out.push(Object.assign({ addr: addrs[i] }, this._parseDtcs(res)));
         }
         return out;
+      });
+    }
+
+    /*
+     * Slett feilkoder i én styreenhet (UDS 0x14 ClearDiagnosticInformation).
+     * Bare tillatt for adressene i OBD.CLEARABLE_MODULES (airbag), etter ønske fra eieren.
+     * Leser feilkodene på nytt etterpå, så brukeren ser om noe kom tilbake.
+     */
+    clearBmwDtcs(addr) {
+      if (!window.OBD.CLEARABLE_MODULES.includes(addr)) return Promise.reject(new Error("Sletting er bare tillatt i airbagstyringen."));
+      return this._bmwSession(async () => {
+        let res = await this._bmwRequest(addr, "14FFFFFF", true);          // UDS: alle feilgrupper
+        if (res && this._find(res, [0x7F, 0x14, 0x13])) res = await this._bmwRequest(addr, "14FFFF", true); // eldre KWP2000 på D-CAN
+        if (!res) throw new Error("Airbagstyringen svarte ikke.");
+        if (!this._find(res, [0x54])) {
+          const neg = this._find(res, [0x7F, 0x14]);
+          throw new Error(neg ? (neg[2] === 0x22 ? "Airbagstyringen nektet å slette nå. Slå på tenningen (motor av) og prøv igjen." : "Airbagstyringen avviste slettingen (kode " + hex2(neg[2]) + ").") : "Uventet svar fra airbagstyringen.");
+        }
+        await sleep(1500);
+        const again = await this._bmwRequest(addr, "19020C");
+        return again ? this._parseDtcs(again) : { dtcs: [] };
       });
     }
 

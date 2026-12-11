@@ -30,7 +30,7 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 - Avoid `alert/confirm/prompt` and the hash `#settings` (the claude.ai artifact copy blocks/reserves them).
 
 ## Safety rules for car communication
-- **Read-only.** Only OBD2 modes 01/02/03/07/09/0A and 04 (04 = clear engine DTCs, only on explicit user action), and read-only BMW UDS requests (0x19 ReadDTCInformation, 0x22 ReadDataByIdentifier). No UDS 0x14 (clear module DTCs) unless the owner explicitly agrees.
+- **Read-only.** Only OBD2 modes 01/02/03/07/09/0A and 04 (04 = clear engine DTCs, only on explicit user action), and read-only BMW UDS requests (0x19 ReadDTCInformation, 0x22 ReadDataByIdentifier). UDS 0x14 (clear module DTCs) **only for ACSM/airbag (0x01)** – the owner explicitly asked for this (v1.4). Whitelist: `OBD.CLEARABLE_MODULES`; enforced in `_bmwRequest()`. Ask the owner before adding other modules.
 - **Never** send coding/flashing/write requests (UDS 0x2E, 0x31 routines, 0x34–0x37, 0x3B, security access 0x27). For coding the owner uses BimmerCode.
 
 ## Done (v1.0)
