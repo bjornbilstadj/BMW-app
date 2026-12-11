@@ -484,11 +484,12 @@
     const btn = e.target.closest("[data-clear]");
     if (!btn) return;
     const addr = Number(btn.dataset.clear);
+    const origText = btn.textContent;
     if (clearArmedAddr !== addr) {
       clearArmedAddr = addr;
-      btn.textContent = "Trykk igjen for å slette airbagkodene";
+      btn.textContent = "Trykk igjen for å slette";
       clearTimeout(clearArmTimer);
-      clearArmTimer = setTimeout(() => { clearArmedAddr = null; btn.textContent = "Slett airbagkoder"; }, 4000);
+      clearArmTimer = setTimeout(() => { clearArmedAddr = null; btn.textContent = origText; }, 4000);
       return;
     }
     clearTimeout(clearArmTimer); clearArmedAddr = null;
@@ -498,10 +499,30 @@
       const mod = (last.modules || []).find(m => m.addr === addr);
       if (mod) { mod.dtcs = after.dtcs; mod.error = after.error; }
       renderModules(last.modules || [], false);
+      const name = moduleInfo(addr).short;
       toast(after.dtcs.length
-        ? `Slettet, men ${after.dtcs.length === 1 ? "1 kode kom" : after.dtcs.length + " koder kom"} tilbake med en gang. Feilen er fortsatt der – se veiledningen.`
-        : "Airbagkodene er slettet. Airbaglampen skal slukke etter neste start.", 7000);
+        ? `${name}: slettet, men ${after.dtcs.length === 1 ? "1 kode kom" : after.dtcs.length + " koder kom"} tilbake med en gang. Feilen er fortsatt der.`
+        : `${name}: feilkodene er slettet.` + (addr === 0x01 ? " Airbaglampen skal slukke etter neste start." : ""), 7000);
     } catch (err) { toast(err.message, 6000); }
+  });
+
+  armedButton($("clearAllModulesBtn"), "Trykk igjen for å slette i alle styreenheter", async () => {
+    if (needConnection()) return;
+    const targets = (last.modules || []).filter(m => m.dtcs.length && window.OBD.canClearModule(m.addr));
+    if (!targets.length) return toast("Ingen styreenheter har feilkoder.");
+    const btn = $("clearAllModulesBtn");
+    let back = 0, failed = 0;
+    await withSpinner(btn, "Sletter…", () => withPause(async () => {
+      for (const m of targets) {
+        $("scanInfo").textContent = `Sletter i ${moduleInfo(m.addr).short}…`;
+        try { const after = await source.clearBmwDtcs(m.addr); m.dtcs = after.dtcs; back += after.dtcs.length; }
+        catch (e) { failed++; m.error = e.message; }
+      }
+    }));
+    renderModules(last.modules, false);
+    toast(`Slettet i ${targets.length - failed} av ${targets.length} styreenheter.` +
+      (back ? ` ${back} kode(r) kom tilbake med en gang – de feilene er fortsatt der.` : "") +
+      (failed ? ` ${failed} styreenhet(er) avviste slettingen.` : ""), 8000);
   });
 
   function renderModules(res, cancelled) {
@@ -509,6 +530,8 @@
     const withFaults = res.filter(m => m.dtcs.length).length;
     $("scanInfo").textContent = `${cancelled ? "Avbrutt · " : ""}Lest kl. ${timeNow()} · ${res.length} styreenheter svarte, ${withFaults} med feil`;
     $("moduleNote").hidden = !res.some(m => m.dtcs.length);
+    $("clearAllModulesBtn").hidden = !res.some(m => m.dtcs.length);
+    $("clearAllNote").hidden = $("clearAllModulesBtn").hidden;
     const sorted = res.slice().sort((a, b) => b.dtcs.length - a.dtcs.length || a.addr - b.addr);
     $("moduleList").innerHTML = sorted.map(m => {
       const info = moduleInfo(m.addr);
@@ -523,8 +546,7 @@
         <div class="module-head"><span class="module-short">${esc(info.short)}</span>
         <span class="dtc-main"><div class="dtc-title">${esc(info.name)}</div><div class="dtc-system">Adresse 0x${hex2(m.addr)}</div></span>${state}</div>
         ${codes}${n && m.addr === 0x01 ? `<a class="module-guide" href="#guide-sbe">Airbaglampe? Se veiledning for setesensor ›</a>` : ""}
-        ${n && window.OBD.CLEARABLE_MODULES.includes(m.addr) ? `<button class="btn danger small block clear-module" data-clear="${m.addr}">Slett airbagkoder</button>
-          <p class="muted small">Tenning på, motor av. Fiks feilen først – ellers kommer koden tilbake.</p>` : ""}</li>`;
+        ${n && window.OBD.canClearModule(m.addr) ? `<button class="btn danger small block clear-module" data-clear="${m.addr}">Slett feilkoder i ${esc(info.short)}</button>` : ""}</li>`;
     }).join("") || `<li class="card muted">Ingen styreenheter svarte.</li>`;
   }
 
@@ -1144,6 +1166,7 @@
     $("clearDtcBtn").hidden = true; $("clearNote").hidden = true;
     $("dtcReadInfo").textContent = "Ikke lest ennå";
     $("moduleList").innerHTML = ""; $("moduleNote").hidden = true;
+    $("clearAllModulesBtn").hidden = true; $("clearAllNote").hidden = true;
     $("scanInfo").textContent = "Airbag, bremser, girkasse, lys, klima og mer";
     $("infoReadInfo").textContent = "Ikke lest ennå";
     renderStatusBadges(); renderVehicle(); renderLive(); renderDashboard();

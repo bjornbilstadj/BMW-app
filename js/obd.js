@@ -10,11 +10,11 @@
  *   Tillatt:  OBD2 modus 01, 02, 03, 07, 09, 0A, og 04 (slett motorkoder,
  *             bare når brukeren selv ber om det).
  *             BMW UDS 0x19 (les feilkoder) og 0x22 (les data).
- *             BMW UDS 0x14 (slett feilkoder) KUN i airbagstyringen (ACSM),
- *             etter eksplisitt ønske fra eieren, og bare når brukeren trykker.
+ *             BMW UDS 0x14 (slett feilkoder) i styreenhetene, etter eksplisitt
+ *             ønske fra eieren, og bare når brukeren trykker (to trykk).
  *             Dette håndheves også i ObdSource._bmwRequest().
  *   ALDRI:    0x2E (skriv), 0x31 (rutiner), 0x34–0x37 (flashing),
- *             0x3B, 0x27 (sikkerhetstilgang), 0x14 i andre styreenheter enn airbag.
+ *             0x3B, 0x27 (sikkerhetstilgang).
  */
 (function () {
   "use strict";
@@ -254,8 +254,9 @@
    * hver verdi sjekkes mot et rimelig område før den vises.
    * ------------------------------------------------------------- */
   const SME_ADDR = 0x07;
-  // Styreenheter der eieren har bedt om å kunne slette feilkoder (UDS 0x14). Kun airbag (ACSM).
-  const CLEARABLE_MODULES = [0x01];
+  // Eieren har bedt om å kunne slette feilkoder (UDS 0x14) i alle styreenheter på D-CAN (adresse 0x00–0x7F).
+  // Sletting skjer bare når brukeren trykker to ganger på en sletteknapp.
+  const canClearModule = (addr) => Number.isInteger(addr) && addr >= 0x00 && addr <= 0x7F;
   const u16at = (d, i) => d[i] * 256 + d[i + 1];
   const s16at = (d, i) => { const v = u16at(d, i); return v >= 0x8000 ? v - 0x10000 : v; };
   const u32at = (d, i) => ((d[i] * 16777216) + (d[i + 1] << 16) + (d[i + 2] << 8) + d[i + 3]);
@@ -331,6 +332,6 @@
   window.OBD = {
     PIDS, PID_GROUPS, formatPid, decodeDtc, udsStatusText, decodeStatus,
     BMW_MODULES, moduleInfo, decodeVin, parseResponse, hex2, FUEL_TYPES,
-    SME_ADDR, BATTERY_DIDS, decodeBattery, assessBattery, CLEARABLE_MODULES
+    SME_ADDR, BATTERY_DIDS, decodeBattery, assessBattery, canClearModule
   };
 })();

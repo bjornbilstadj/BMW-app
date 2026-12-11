@@ -96,7 +96,7 @@
         { title: "Sjekk den gule pluggen under setet", text: "Skyv passasjersetet helt frem og se under det bakfra. Finn den gule pluggen. Trekk den forsiktig fra hverandre, se etter grønt belegg (irr), og trykk den godt sammen igjen til den klikker. Sjekk at ledningen ikke er klemt av setets skinner.", art: "seat" },
         { title: "Sjekk for fukt", text: "BMW har selv beskrevet at fukt i setet (søl, våte klær, vann fra en lekk dør) kan gi denne feilen. Tørk setet godt, gjerne over natten med varme i bilen.", art: "mat" },
         { title: "Koble til batteriet og test", text: "Koble til minus (−) igjen. Sett deg i passasjersetet og flytt setet litt frem og tilbake – BMW nevner dette som en løsning i noen tilfeller. Slå på tenningen og se om lampen slukker." },
-        { title: "Slett feilkoden", text: "En lagret airbagkode kan holde lampen tent selv etter at feilen er borte. Tenning på, motor av. Gå til Feilkoder → Alle styreenheter → Skann, og trykk «Slett airbagkoder» under ACSM (to trykk). Appen leser kodene på nytt etterpå: kommer koden tilbake med en gang, er feilen fortsatt der.", link: "#dtc" },
+        { title: "Slett feilkoden", text: "En lagret airbagkode kan holde lampen tent selv etter at feilen er borte. Tenning på, motor av. Gå til Feilkoder → Alle styreenheter → Skann, og trykk «Slett feilkoder i ACSM» (to trykk). Appen leser kodene på nytt etterpå: kommer koden tilbake med en gang, er feilen fortsatt der.", link: "#dtc" },
         { title: "Hjelper ikke dette?", text: "Da er sensormatten i setet trolig defekt og må byttes. Det krever at setetrekket tas av, og bør gjøres av et verksted eller en med erfaring. Ikke bruk «emulatorer» som lurer airbagstyringen." }
       ]
     },
