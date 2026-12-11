@@ -841,7 +841,28 @@
    * Appen sender ingen koding til bilen.
    * ------------------------------------------------------------- */
   const CAR = window.CODING.cars.e90;
-  const drawCar = CarViz.createCar($("carViz"));
+  const drawTop = CarViz.createCar($("carViz"));
+  const car3d = Car3D.createCar3D($("car3d"));
+  const drawCar = (st) => { drawTop(st); car3d.set(st); };
+  let viewMode = store.get("carView") || "3d";
+  function setViewMode(m) {
+    viewMode = m; store.set("carView", m);
+    $("car3dWrap").hidden = m !== "3d"; $("carViz").hidden = m === "3d";
+    document.querySelectorAll("#viewMode button").forEach(b => b.classList.toggle("active", b.dataset.mode === m));
+    update3dLoop();
+  }
+  function update3dLoop() { if (currentView === "koding" && viewMode === "3d") car3d.start(); else car3d.stop(); }
+  $("viewMode").addEventListener("click", e => { const b = e.target.closest("[data-mode]"); if (b) setViewMode(b.dataset.mode); });
+  $("camViews").addEventListener("click", e => { const b = e.target.closest("[data-cam]"); if (b) car3d.view(b.dataset.cam); });
+  const paintKey = store.get("carPaint") || "blaa";
+  $("paints").innerHTML = Object.entries(Car3D.PAINTS).map(([k, p]) =>
+    `<button data-paint="${k}" title="${p.name}" aria-label="Farge ${p.name}" class="${k === paintKey ? "active" : ""}" style="background:rgb(${p.rgb.join(",")})"></button>`).join("");
+  car3d.setPaint(paintKey);
+  $("paints").addEventListener("click", e => {
+    const b = e.target.closest("[data-paint]"); if (!b) return;
+    store.set("carPaint", b.dataset.paint); car3d.setPaint(b.dataset.paint);
+    document.querySelectorAll("#paints button").forEach(x => x.classList.toggle("active", x === b));
+  });
   const drawCluster = CarViz.createCluster($("clusterViz"));
   const enabled = new Set(store.get("codingOn").split(",").filter(Boolean));
   const on = (id) => enabled.has(id);
@@ -851,7 +872,7 @@
   $("codingCar").textContent = CAR.name;
 
   function drawAll() {
-    cs.lcd = !cs.ignition ? "" : on("digitalSpeed") ? `${Math.round(cs.speed)} km/t` : "84 213 km";
+    cs.lcd = !cs.ignition ? "" : cs.testMenu ? "88°C 14,2V" : on("digitalSpeed") ? `${Math.round(cs.speed)} km/t` : "84 213 km";
     drawCar(cs); drawCluster(cs);
     const chips = [
       [cs.locked ? "Låst" : "Ulåst", cs.locked ? "ok" : "warn"],
@@ -863,6 +884,14 @@
     $("carChips").innerHTML = chips.map(([t, c]) => `<span class="chip ${c}">${t}</span>`).join("");
   }
   const simLog = (msg) => { $("simLog").textContent = msg; };
+
+  function beep() {
+    try {
+      const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
+      const ac = beep.ac || (beep.ac = new A()); const o = ac.createOscillator(), g = ac.createGain();
+      o.frequency.value = 2400; g.gain.value = 0.08; o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + 0.12);
+    } catch (e) { /* lyd ikke tilgjengelig */ }
+  }
 
   async function flash(times, left, right) {
     for (let i = 0; i < times; i++) {
@@ -882,6 +911,7 @@
       const msg = ["Bilen er låst."];
       cs.locked = true; drawAll();
       if (on("mirrorFold")) { cs.mirrorsFolded = true; msg.push("Speilene felles inn."); }
+      if (on("lockBeep")) { msg.push("Pip!"); beep(); }
       if (on("flashLock")) { msg.push("1 bekreftelsesblink."); simLog(msg.join(" ")); await flash(1, true, true); }
       if (cs.windows > 0) {
         if (on("comfortClose")) { msg.push("Vinduene lukkes (komfortlukking)."); simLog(msg.join(" ")); await animate("windows", 0, 1500); }
@@ -899,18 +929,22 @@
       cs.locked = false; cs.mirrorsFolded = false; drawAll();
       const msg = [on("unlockAll") ? "Alle dører er låst opp." : "Bare førerdøren er låst opp (trykk en gang til for resten)."];
       if (on("flashLock")) { msg.push("2 bekreftelsesblink."); simLog(msg.join(" ")); await flash(2, true, true); }
+      if (on("comfortOpen") && !cs.windows) { msg.push("Du holder inne knappen: vinduene åpnes (komfortåpning)."); simLog(msg.join(" ")); await animate("windows", 1, 1500); }
       simLog(msg.join(" "));
     },
     async start() {
       if (cs.ignition) {
         driving = false;
-        Object.assign(cs, { ignition: false, angelEyes: 0, lowBeam: false, tail: false, rpm: 0, speed: 0 });
-        drawAll(); return simLog("Motoren er stoppet.");
+        Object.assign(cs, { ignition: false, angelEyes: 0, lowBeam: false, tail: false, rpm: 0, speed: 0, testMenu: false });
+        let m = "Motoren er stoppet.";
+        if (on("autoUnlock") && cs.locked) { cs.locked = false; m += " Dørene låses opp automatisk."; }
+        drawAll(); return simLog(m);
       }
       if (cs.locked) return simLog("Lås opp bilen først.");
-      cs.ignition = true; cs.tail = true;
-      if (on("angelDrl")) { cs.angelEyes = 1; cs.lowBeam = false; } else { cs.angelEyes = 0.5; cs.lowBeam = true; }
-      const msg = ["Motoren går.", on("angelDrl") ? "Englelysene er kjørelys." : "Nærlyset er kjørelys."];
+      cs.ignition = true;
+      if (on("angelDrl")) { cs.angelEyes = 1; cs.lowBeam = false; cs.tail = on("tailDrl"); } else { cs.angelEyes = 0.5; cs.lowBeam = true; cs.tail = true; }
+      const msg = ["Motoren går.", on("angelDrl") ? "Englelysene er kjørelys" + (on("tailDrl") ? " sammen med baklysene." : " (baklysene er av).") : "Nærlyset er kjørelys."];
+      if (on("kombiTest")) { cs.testMenu = true; msg.push("Testmenyen viser kjølevæske og spenning."); }
       if (on("digitalSpeed")) msg.push("Displayet viser farten digitalt.");
       simLog(msg.join(" ")); drawAll();
       if (on("needleSweep")) {
@@ -940,8 +974,16 @@
     async blink() {
       if (!cs.ignition) return simLog("Slå på tenningen først.");
       const n = on("comfortBlink5") ? 5 : 3;
-      simLog(`Lett trykk på blinkhendelen: ${n} blink.`);
+      const msg = [`Lett trykk på blinkhendelen: ${n} blink.`];
+      const eyes = cs.angelEyes;
+      if (eyes && !on("angelNoDim")) { cs.angelEyes = eyes * 0.35; msg.push("Englelyset dempes mens det blinker."); }
+      else if (eyes) msg.push("Englelyset lyser fullt.");
+      if (on("fogCorner") && cs.speed < 40) { cs.lowBeam = true; msg.push("Tåkelyset lyser opp i svingen."); }
+      simLog(msg.join(" "));
+      const beamBefore = cs.lowBeam;
       await flash(n, true, false);
+      cs.angelEyes = eyes; if (on("fogCorner")) cs.lowBeam = on("angelDrl") ? false : true; drawAll();
+      void beamBefore;
     },
     async windows() {
       if (cs.windows) return simLog("Vinduene er allerede åpne.");
@@ -986,7 +1028,7 @@
     if (!id) return;
     if (e.target.checked) enabled.add(id); else enabled.delete(id);
     store.set("codingOn", [...enabled].join(","));
-    renderCoding(); drawAll();
+    renderCoding(); drawAll(); setViewMode(viewMode);
     const o = CAR.options.find(x => x.id === id);
     simLog(e.target.checked ? `«${o.title}» er slått på i simulatoren. Prøv knappene over.` : `«${o.title}» er slått av.`);
   });
@@ -998,7 +1040,7 @@
       ...chosen.map((o, i) => `${i + 1}. ${o.title}\n   BimmerCode: ${o.module} → «${o.search}»${o.needs ? "\n   " + o.needs : ""}`)].join("\n"));
   });
 
-  renderCoding(); drawAll();
+  renderCoding(); drawAll(); setViewMode(viewMode);
 
   /* ---------------------------------------------------------------
    * VEILEDNINGER
@@ -1097,6 +1139,7 @@
     closeSheet();
     window.scrollTo(0, 0);
     if (name === "live") renderLive();
+    if (typeof update3dLoop === "function") update3dLoop();
     if (name === "dtc" && !dtcReadOnce && connected) { dtcReadOnce = true; readDtcs(); }
   }
   window.addEventListener("hashchange", route);

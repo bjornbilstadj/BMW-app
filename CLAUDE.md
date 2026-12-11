@@ -17,7 +17,8 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 - `js/datasources.js` – `SimulatedSource` and `ObdSource` (Web Bluetooth → ELM327/OBDLink CX) with the same interface (documented at the top of the file).
 - `js/dtc-database.js` – DTC explanations in Norwegian + `explainDtcStructure()`.
 - `js/carviz.js` – drawn car (top view, E90 proportions) + mini instrument cluster, driven by `set(state)`.
-- `js/coding.js` – popular E90 coding options (simulation + BimmerCode checklist) and the blocked list.
+- `js/car3d.js` – dependency-free 3D car (lofted low-poly sedan on canvas, painter's algorithm, drag to rotate, paint colours). Same `set(state)` as carviz; render loop only runs while `#koding` is visible in 3D mode.
+- `js/coding.js` – 17 popular E90 coding options (simulation + BimmerCode checklist) and the blocked list.
 - `js/guides.js` – repair guides with own SVG drawings (`#veiledninger`, `#guide-<id>`).
 - `start.ps1` / `Start appen.bat` – local PowerShell web server for the Windows PC (localhost:8080).
 
