@@ -156,6 +156,11 @@
         <dl class="kv" id="vehicleKv"></dl>
       </div>
 
+      <a class="card link-card" href="#batteri">
+        <div><strong>Batteritest for elbil</strong><span class="muted">Helse (SoH), cellebalanse og temperatur i høyvoltsbatteriet</span></div>
+        <span class="chev" aria-hidden="true">›</span>
+      </a>
+
       <div class="card">
         <div class="label">Beredskapstester (EU-kontroll)</div>
         <p class="muted" id="readinessInfo">Viser om bilens egne utslippstester er ferdige. Etter sletting av feilkoder må bilen kjøres en stund før alle er klare.</p>
@@ -168,6 +173,46 @@
       </div>
 
       <button class="btn ghost block" id="reportBtn">Kopier diagnoserapport</button>
+    </section>
+
+    <!-- ============ BATTERITEST ============ -->
+    <section class="view" id="view-batteri" data-view="batteri" data-tab-parent="bil" hidden>
+      <div class="card">
+        <h2>Batteritest (høyvolt)</h2>
+        <p class="muted">For elbiler og ladbare hybrider (BMW i4, iX, i3, iX3 m.fl.). Leser helsen til høyvoltsbatteriet direkte fra batteristyringen (SME).</p>
+        <ol class="steps">
+          <li>Bilen skal stå parkert og ikke lade.</li>
+          <li>Slå på tenningen: trykk startknappen <em>uten</em> å trå på bremsen.</li>
+          <li>Best resultat når bilen har stått i ro i minst 30 minutter.</li>
+        </ol>
+        <label class="field">
+          <span class="label">Brukbar kapasitet som ny (kWh)</span>
+          <input type="text" inputmode="decimal" id="batNetKwh" placeholder="80,7">
+        </label>
+        <p class="muted small">i4 M50 og eDrive40: 80,7 kWh · i4 eDrive35: 67,1 kWh. Brukes bare til å regne om prosent til kWh.</p>
+        <button class="btn primary block" id="batTestBtn" style="margin-top:14px">Start batteritest</button>
+        <div class="progress" id="batProgress" hidden><span></span></div>
+        <p class="muted small" id="batInfo"></p>
+      </div>
+
+      <div id="batResult" hidden>
+        <div class="card gauge-card big"><div class="gauge" id="gaugeSoh"></div></div>
+        <div class="card verdict" id="batVerdict"></div>
+        <div class="card">
+          <div class="label">Måleverdier</div>
+          <dl class="kv" id="batKv"></dl>
+        </div>
+        <div class="card">
+          <div class="label">Feilkoder i batteristyringen</div>
+          <div id="batDtcs"></div>
+        </div>
+        <details class="card raw">
+          <summary class="label">Rådata (for feilsøking)</summary>
+          <p class="muted small">Hvis en verdi mangler eller ser feil ut, kopier rapporten og send den til Claude.</p>
+          <dl class="kv mono" id="batRaw"></dl>
+        </details>
+        <button class="btn ghost block" id="batReportBtn">Kopier batterirapport</button>
+      </div>
     </section>
 
     <!-- ============ OPPSLAG ============ -->
@@ -226,7 +271,7 @@
 
       <div class="card">
         <h2>Om appen</h2>
-        <p class="muted">Versjon 1.0. Fungerer med alle BMW-er med OBD-uttak (bensin fra ca. 2001, diesel fra ca. 2004). Skanning av alle styreenheter krever D-CAN (ca. 2007 og nyere). Feilkodeforklaringene er veiledende – ved alvorlige feil bør bilen sjekkes av et verksted.</p>
+        <p class="muted">Versjon 1.1. Fungerer med alle BMW-er med OBD-uttak (bensin fra ca. 2001, diesel fra ca. 2004). Skanning av alle styreenheter krever D-CAN (ca. 2007 og nyere). Feilkodeforklaringene er veiledende – ved alvorlige feil bør bilen sjekkes av et verksted.</p>
       </div>
     </section>
   </main>

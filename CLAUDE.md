@@ -33,8 +33,13 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 - `ObdSource` via Web Bluetooth, auto protocol, supported-PID detection, live data, DTCs 03/07/0A, freeze frame 02, readiness 0101, VIN/ECU name/cal ID 09, clear 04.
 - BMW module scan over D-CAN (protocol 6): header 6F1, ATCEA <addr>, flow control ATFCSH/ATFCSD/ATFCSM1, filter ATCRA 6<addr>, request **UDS 19 02 0C only**. Tested against a mock adapter, **not yet on a real car**.
 
+## HV battery test (v1.1)
+- View `#batteri` (linked from Bilinfo). Reads SME (address 0x07) with UDS 0x22 only, via `ObdSource.readBmwData()`; `_bmwRequest()` rejects anything that is not 0x19/0x22.
+- DIDs and scaling come from OVMS `vehicle_bmwi3` (i3/Mini SE): 6335 SoH (uint32 %), DDBC SoC/max/min (/10), DD68 pack V (/100), DD69 current (-sint32/100), DDC0 temps (sint16/100), DDBF cell min/max (/1000), DFA0 cell state (cap /100 Ah, cell V /10000, temps /100).
+- **Not confirmed for G26 (i4).** Each value is range-checked in `decodeBattery()`; the raw bytes are shown and included in the copied report so they can be checked.
+
 ## Roadmap
 1. Test v1.0 on the real cars (F20 and i4) and fix what the real adapter does differently.
 2. Explanations for BMW module fault codes (6-hex-digit codes).
-3. Later: i4 high-voltage battery data (SoC, voltage, temps, cell min/max, SoH if the BMW DIDs can be found) – uncertain, research needed.
+3. Verify the HV battery test on the real i4 (see below) and adjust DIDs/scaling from the raw data the owner sends.
 4. Later maybe: wrap as a native iOS app with Capacitor.

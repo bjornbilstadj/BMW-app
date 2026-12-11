@@ -16,6 +16,7 @@
  *   readVehicleInfo()         -> { vin, ecuNames[], calIds[], protocol, adapter }
  *   canScanModules()          -> true/false
  *   scanModules(adresser, onProgress, isCancelled) -> [{ addr, dtcs: [{code, status}] , error }]
+ *   readBmwData(adresse, dids, onProgress) -> { responded, dids: { did: { bytes } | { error } }, dtcs }
  *
  * SIKKERHET: kun lesing. Se toppen av js/obd.js.
  */
@@ -148,6 +149,31 @@
     }
 
     canScanModules() { return true; }
+
+    // Simulert høyvoltsbatteri (omtrent som en i4 M50)
+    async readBmwData(addr, dids, onProgress) {
+      const be = (n, len) => { const out = []; for (let i = len - 1; i >= 0; i--) out.push((n >>> (8 * i)) & 0xFF); return out; };
+      const s16 = (n) => be(n < 0 ? n + 0x10000 : n, 2);
+      const t = 22 + (this.state.engineOn ? 4 : 0);
+      const amps = this.state.engineOn ? -(this.state.load * 1.6) : 0.4;
+      const data = {
+        0x6335: be(93, 4),
+        0xDDBC: [...be(728, 2), ...be(1000, 2), ...be(0, 2)],
+        0xDD68: be(39124, 2),
+        0xDD69: be((Math.round(-amps * 100)) >>> 0, 4),
+        0xDDC0: [...s16(Math.round((t - 1.5) * 100)), ...s16(Math.round((t + 1.8) * 100)), ...s16(t * 100)],
+        0xDDBF: [...be(4061, 2), ...be(4078, 2)],
+        0xDFA0: [...be(6420, 2), ...be(6512, 2), ...be(6470, 2), ...be(40610, 2), ...be(40780, 2), ...be(40700, 2),
+          ...s16((t - 1.5) * 100), ...s16((t + 1.8) * 100), ...s16(t * 100)]
+      };
+      const out = { responded: addr === 0x07, dids: {}, dtcs: [] };
+      for (let i = 0; i < dids.length; i++) {
+        onProgress && onProgress(i + 1, dids.length + 1, dids[i]);
+        await sleep(150);
+        out.dids[dids[i]] = addr === 0x07 && data[dids[i]] ? { bytes: data[dids[i]] } : { error: "Ingen svar" };
+      }
+      return out;
+    }
 
     async scanModules(addrs, onProgress, isCancelled) {
       const present = {
@@ -510,52 +536,92 @@
      * BMW-styreenheter via D-CAN med utvidet adressering:
      *   avsender 0x6F1 (oss), første databyte = styreenhetens adresse,
      *   svar kommer fra 0x600 + adresse.
-     * Vi sender KUN UDS 0x19 02 0C (les feilkoder, lagrede og ventende).
      */
-    async scanModules(addrs, onProgress, isCancelled) {
+    async _bmwSession(fn) {
       if (!this.canScanModules()) {
-        throw new Error("Skanning av styreenheter krever D-CAN (BMW fra ca. 2007). Denne bilen bruker " + (PROTOCOLS[this.protocol] || "en annen protokoll") + ".");
+        throw new Error("Dette krever D-CAN (BMW fra ca. 2007). Denne bilen bruker " + (PROTOCOLS[this.protocol] || "en annen protokoll") + ".");
       }
-      const out = [];
+      this._bmwAddr = null;
       try {
         for (const c of ["ATSH6F1", "ATFCSH6F1", "ATFCSM1", "ATST64"]) await this._cmd(c);
         const cea = await this._cmd("ATCEA00");
         if (cea.includes("?")) throw new Error("Adapteren støtter ikke BMW-adressering (ATCEA).");
-
-        for (let i = 0; i < addrs.length; i++) {
-          if (isCancelled && isCancelled()) break;
-          const a = hex2(addrs[i]);
-          onProgress && onProgress(i + 1, addrs.length, addrs[i]);
-          await this._cmd("ATCEA" + a);
-          await this._cmd("ATFCSD" + a + "300000");
-          await this._cmd("ATCRA6" + a);
-
-          let res = await this._request("19020C", 5000, { extended: true }).catch(() => null);
-          if (res && this._find(res, [0x7F, 0x19, 0x78])) {
-            // Styreenheten ba om mer tid – prøv igjen med lengre ventetid
-            await this._cmd("ATSTFF");
-            res = await this._request("19020C", 8000, { extended: true }).catch(() => null);
-            await this._cmd("ATST64");
-          }
-          if (!res || !res.ecus.length) continue;
-
-          const ok = this._find(res, [0x59, 0x02]);
-          if (ok) {
-            const dtcs = [];
-            for (let j = 3; j + 3 < ok.length; j += 4) {
-              dtcs.push({ code: hex2(ok[j]) + hex2(ok[j + 1]) + hex2(ok[j + 2]), status: ok[j + 3] });
-            }
-            out.push({ addr: addrs[i], dtcs });
-          } else {
-            const neg = this._find(res, [0x7F, 0x19]);
-            out.push({ addr: addrs[i], dtcs: [], error: neg ? "Styreenheten avviste forespørselen (kode " + hex2(neg[2]) + ")" : "Uventet svar" });
-          }
-        }
+        return await fn();
       } finally {
         // Tilbake til vanlig OBD2-oppsett
+        this._bmwAddr = null;
         for (const c of ["ATCEA", "ATCRA", "ATFCSM0", "ATSH7DF", "ATST32"]) await this._cmd(c).catch(() => {});
       }
-      return out;
+    }
+
+    // Én forespørsel til én styreenhet. SIKKERHET: kun 0x19 (les feilkoder) og 0x22 (les data).
+    async _bmwRequest(addr, req) {
+      if (!/^(19|22)[0-9A-F]*$/i.test(req)) throw new Error("Blokkert: appen sender bare lesekommandoer.");
+      if (this._bmwAddr !== addr) {
+        const a = hex2(addr);
+        await this._cmd("ATCEA" + a);
+        await this._cmd("ATFCSD" + a + "300000");
+        await this._cmd("ATCRA6" + a);
+        this._bmwAddr = addr;
+      }
+      let res = await this._request(req, 5000, { extended: true }).catch(() => null);
+      if (res && this._find(res, [0x7F, parseInt(req.slice(0, 2), 16), 0x78])) {
+        // Styreenheten ba om mer tid – prøv igjen med lengre ventetid
+        await this._cmd("ATSTFF");
+        res = await this._request(req, 8000, { extended: true }).catch(() => null);
+        await this._cmd("ATST64");
+      }
+      return res && res.ecus.length ? res : null;
+    }
+
+    _parseDtcs(res) {
+      const ok = this._find(res, [0x59, 0x02]);
+      if (!ok) {
+        const neg = this._find(res, [0x7F, 0x19]);
+        return { dtcs: [], error: neg ? "Styreenheten avviste forespørselen (kode " + hex2(neg[2]) + ")" : "Uventet svar" };
+      }
+      const dtcs = [];
+      for (let j = 3; j + 3 < ok.length; j += 4) {
+        dtcs.push({ code: hex2(ok[j]) + hex2(ok[j + 1]) + hex2(ok[j + 2]), status: ok[j + 3] });
+      }
+      return { dtcs };
+    }
+
+    // Les feilkoder (UDS 19 02 0C: lagrede og ventende) fra en liste styreenheter
+    scanModules(addrs, onProgress, isCancelled) {
+      return this._bmwSession(async () => {
+        const out = [];
+        for (let i = 0; i < addrs.length; i++) {
+          if (isCancelled && isCancelled()) break;
+          onProgress && onProgress(i + 1, addrs.length, addrs[i]);
+          const res = await this._bmwRequest(addrs[i], "19020C");
+          if (res) out.push(Object.assign({ addr: addrs[i] }, this._parseDtcs(res)));
+        }
+        return out;
+      });
+    }
+
+    // Les data-identifikatorer (UDS 22 xxxx) fra én styreenhet, og feilkodene dens.
+    // Svar: { responded, dids: { did: { bytes } | { error } }, dtcs, dtcError }
+    readBmwData(addr, dids, onProgress) {
+      return this._bmwSession(async () => {
+        const out = { responded: false, dids: {}, dtcs: [] };
+        for (let i = 0; i < dids.length; i++) {
+          const did = dids[i];
+          onProgress && onProgress(i + 1, dids.length + 1, did);
+          const res = await this._bmwRequest(addr, "22" + did.toString(16).toUpperCase().padStart(4, "0"));
+          if (!res) { out.dids[did] = { error: "Ingen svar" }; continue; }
+          out.responded = true;
+          const m = this._find(res, [0x62, did >> 8, did & 0xFF]);
+          if (m) { out.dids[did] = { bytes: m.slice(3) }; continue; }
+          const neg = this._find(res, [0x7F, 0x22]);
+          out.dids[did] = { error: neg ? (neg[2] === 0x31 ? "Finnes ikke på denne bilen" : "Avvist (kode " + hex2(neg[2]) + ")") : "Uventet svar" };
+        }
+        onProgress && onProgress(dids.length + 1, dids.length + 1, null);
+        const res = await this._bmwRequest(addr, "19020C");
+        if (res) { out.responded = true; const r = this._parseDtcs(res); out.dtcs = r.dtcs; out.dtcError = r.error; }
+        return out;
+      });
     }
   }
 

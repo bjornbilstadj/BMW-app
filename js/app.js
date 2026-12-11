@@ -6,7 +6,8 @@
 
   const $ = (id) => document.getElementById(id);
   const DB = window.DTC_DATABASE;
-  const { PIDS, PID_GROUPS, formatPid, udsStatusText, BMW_MODULES, moduleInfo, decodeVin, hex2 } = window.OBD;
+  const { PIDS, PID_GROUPS, formatPid, udsStatusText, BMW_MODULES, moduleInfo, decodeVin, hex2,
+    SME_ADDR, BATTERY_DIDS, decodeBattery, assessBattery } = window.OBD;
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
@@ -25,7 +26,7 @@
   let currentView = "dashboard";
 
   // Siste resultater (brukes også i rapporten)
-  const last = { dtcs: null, freeze: null, modules: null, status: null, info: null, voltage: null, values: {} };
+  const last = { dtcs: null, freeze: null, modules: null, status: null, info: null, voltage: null, values: {}, battery: null };
 
   Object.values(sources).forEach(s => s.onStatus(st => {
     if (s !== source) return;
@@ -659,6 +660,124 @@
   }
   $("readInfoBtn").addEventListener("click", readInfo);
 
+
+  /* ---------------------------------------------------------------
+   * BATTERITEST (høyvoltsbatteri, BMW SME)
+   * ------------------------------------------------------------- */
+  const gSoh = createGauge($("gaugeSoh"), {
+    min: 0, max: 100, unit: "%", name: "Batterihelse (SoH)",
+    ticks: [0, 25, 50, 75, 100],
+    tickLabel: t => t,
+    zones: [{ from: 0, to: 70 }],
+    format: v => Math.round(v),
+    status: (v) => v >= 95 ? { cls: "good", text: "Utmerket" } : v >= 90 ? { cls: "good", text: "God" }
+      : v >= 80 ? { cls: "warn", text: "Normal slitasje" } : v >= 70 ? { cls: "warn", text: "Svekket" } : { cls: "crit", text: "Bør sjekkes" }
+  });
+
+  const batKwhInput = $("batNetKwh");
+  batKwhInput.value = store.get("batNetKwh");
+  batKwhInput.addEventListener("input", () => { store.set("batNetKwh", batKwhInput.value.trim()); if (last.battery) renderBattery(); });
+  const netKwh = () => parseFloat((batKwhInput.value || "80.7").replace(",", ".")) || 80.7;
+
+  const f = (x, d) => x.toLocaleString("nb-NO", { minimumFractionDigits: d, maximumFractionDigits: d });
+
+  async function batteryTest() {
+    if (needConnection()) return;
+    if (!source.canScanModules()) {
+      toast("Batteritesten krever D-CAN (BMW fra ca. 2007).", 5000);
+      return;
+    }
+    const bar = $("batProgress");
+    bar.hidden = false;
+    await withSpinner($("batTestBtn"), "Tester batteriet…", () => withPause(async () => {
+      try {
+        const dids = Object.keys(BATTERY_DIDS).map(Number);
+        const raw = await source.readBmwData(SME_ADDR, dids, (i, n) => {
+          bar.firstElementChild.style.width = (i / n * 100) + "%";
+          $("batInfo").textContent = `Leser fra batteristyringen (${i} av ${n})…`;
+        });
+        if (!raw.responded) {
+          last.battery = null;
+          $("batResult").hidden = true;
+          $("batInfo").textContent = "Batteristyringen (SME) svarte ikke. Er dette en elbil eller ladbar hybrid, og er tenningen på?";
+          return;
+        }
+        last.battery = { raw, time: new Date() };
+        $("batInfo").textContent = `Testet kl. ${timeNow()}`;
+        renderBattery();
+      } catch (e) {
+        toast(e.message, 6000);
+        $("batInfo").textContent = "Testen ble ikke fullført.";
+      } finally { bar.hidden = true; }
+    }));
+  }
+  $("batTestBtn").addEventListener("click", batteryTest);
+
+  function renderBattery() {
+    const raw = last.battery.raw;
+    const v = decodeBattery(raw.dids);
+    const a = assessBattery(v, netKwh());
+    if (raw.dtcs.length && (a.overall === "good" || a.overall === "unknown")) a.overall = "warn";
+    last.battery.values = v; last.battery.assessment = a;
+    $("batResult").hidden = false;
+
+    gSoh(v.soh == null ? null : v.soh, { connected: true });
+
+    const headline = { good: "Batteriet ser friskt ut", warn: raw.dtcs.length && !a.items.some(i => i.level === "warn" || i.level === "crit") ? "Batteriet ser friskt ut, men har feilkoder" : "Batteriet bør følges med på", crit: "Batteriet bør sjekkes av verksted", unknown: "Fikk ikke nok data til en vurdering" }[a.overall];
+    $("batVerdict").className = "card verdict " + a.overall;
+    $("batVerdict").innerHTML = `<h3>${headline}</h3>` + a.items.map(i =>
+      `<div class="verdict-item ${i.level}"><i></i><div><b>${esc(i.key)}</b>${esc(i.text)}</div></div>`).join("") +
+      (raw.dtcs.length ? `<div class="verdict-item crit"><i></i><div><b>Feilkoder</b>Batteristyringen har ${raw.dtcs.length} feilkode(r). Se under.</div></div>` : "");
+
+    $("batKv").innerHTML = kv([
+      ["Restkapasitet (SoH)", v.soh != null ? v.soh + " %" : ""],
+      ["Beregnet brukbar kapasitet", v.soh != null ? f(netKwh() * v.soh / 100, 1) + " kWh" : ""],
+      ["Ladenivå (SoC)", v.soc != null ? f(v.soc, 1) + " %" : ""],
+      ["Ladevindu (min–maks)", v.socMin != null && v.socMax != null ? f(v.socMin, 0) + "–" + f(v.socMax, 0) + " %" : ""],
+      ["Batterispenning", v.packV != null ? f(v.packV, 1) + " V" : ""],
+      ["Strøm", v.current != null ? f(v.current, 1) + " A" : ""],
+      ["Effekt", v.powerKw != null ? f(v.powerKw, 1) + " kW" : ""],
+      ["Laveste celle", v.cellMin != null ? f(v.cellMin, 3) + " V" : ""],
+      ["Høyeste celle", v.cellMax != null ? f(v.cellMax, 3) + " V" : ""],
+      ["Forskjell mellom celler", v.spreadMv != null ? v.spreadMv + " mV" : ""],
+      ["Snitt cellespenning", v.cellAvg != null ? f(v.cellAvg, 3) + " V" : ""],
+      ["Cellekapasitet (min / snitt / maks)", v.capMin != null ? `${f(v.capMin, 1)} / ${f(v.capAvg, 1)} / ${f(v.capMax, 1)} Ah` : ""],
+      ["Temperatur (min / maks)", v.tMin != null ? `${f(v.tMin, 1)} / ${f(v.tMax, 1)} °C` : ""],
+      ["Temperatur snitt", v.tAvg != null ? f(v.tAvg, 1) + " °C" : ""]
+    ]);
+
+    $("batDtcs").innerHTML = raw.dtcs.length
+      ? `<ul class="module-codes">${raw.dtcs.map(d => { const st = udsStatusText(d.status);
+          return `<li><span class="dtc-code">${d.code}</span><span class="tag ${st.key}">${st.text}</span></li>`; }).join("")}</ul>`
+      : `<p class="muted">${raw.dtcError ? esc(raw.dtcError) : "Ingen feilkoder."}</p>`;
+
+    $("batRaw").innerHTML = Object.keys(BATTERY_DIDS).map(Number).map(did => {
+      const r = raw.dids[did] || {};
+      const val = r.bytes ? (r.bytes.map(hex2).join(" ") || "(tomt)") : (r.error || "–");
+      return `<dt>22 ${did.toString(16).toUpperCase()} · ${esc(BATTERY_DIDS[did].name)}</dt><dd>${esc(val)}</dd>`;
+    }).join("");
+  }
+
+  function batteryReportLines() {
+    const b = last.battery;
+    if (!b || !b.values) return ["Høyvoltsbatteri: ikke testet"];
+    const v = b.values, a = b.assessment;
+    const L = ["HØYVOLTSBATTERI (testet " + b.time.toLocaleString("nb-NO") + ")"];
+    a.items.forEach(i => L.push("  " + i.key + ": " + i.text));
+    if (v.soc != null) L.push("  Ladenivå: " + f(v.soc, 1) + " %");
+    if (v.packV != null) L.push("  Spenning: " + f(v.packV, 1) + " V");
+    if (v.cellMin != null) L.push("  Celler: " + f(v.cellMin, 3) + "–" + f(v.cellMax, 3) + " V");
+    L.push("  Feilkoder SME: " + (b.raw.dtcs.length ? b.raw.dtcs.map(d => d.code).join(", ") : "ingen"));
+    L.push("  Rådata:");
+    Object.keys(BATTERY_DIDS).map(Number).forEach(did => {
+      const r = b.raw.dids[did] || {};
+      L.push("    22" + did.toString(16).toUpperCase() + ": " + (r.bytes ? r.bytes.map(hex2).join(" ") : (r.error || "–")));
+    });
+    return L;
+  }
+
+  $("batReportBtn").addEventListener("click", () => copyText(batteryReportLines().join("\n") + (source.kind === "sim" ? "\n(Data fra simulator)" : "")));
+
   /* ---------------------------------------------------------------
    * RAPPORT
    * ------------------------------------------------------------- */
@@ -697,12 +816,14 @@
           (m.error ? "ingen data" : m.dtcs.length ? m.dtcs.map(d => d.code + " " + udsStatusText(d.status).text.toLowerCase()).join(", ") : "OK"));
       });
     } else L.push("Styreenheter: ikke skannet");
+    L.push("", ...batteryReportLines());
     if (source.kind === "sim") L.push("", "(Data fra simulator)");
     return L.join("\n");
   }
 
-  $("reportBtn").addEventListener("click", async () => {
-    const text = buildReport();
+  $("reportBtn").addEventListener("click", () => copyText(buildReport()));
+
+  async function copyText(text) {
     try {
       await navigator.clipboard.writeText(text);
       toast("Rapporten er kopiert. Lim den inn i en melding eller e-post.");
@@ -712,7 +833,7 @@
       const ta = document.querySelector(".report");
       ta.focus(); ta.select();
     }
-  });
+  }
 
   /* ---------------------------------------------------------------
    * OPPSLAG
@@ -758,7 +879,8 @@
   updateVehicleLine();
 
   function resetResults() {
-    Object.assign(last, { dtcs: null, freeze: null, modules: null, status: null, info: null, voltage: null, values: {} });
+    Object.assign(last, { dtcs: null, freeze: null, modules: null, status: null, info: null, voltage: null, values: {}, battery: null });
+    $("batResult").hidden = true; $("batInfo").textContent = "";
     supported = [];
     $("dtcGroups").innerHTML = ""; $("dtcEmpty").hidden = true; $("freezeCard").hidden = true;
     $("clearDtcBtn").hidden = true; $("clearNote").hidden = true;

@@ -10,6 +10,7 @@
  *   Tillatt:  OBD2 modus 01, 02, 03, 07, 09, 0A, og 04 (slett motorkoder,
  *             bare når brukeren selv ber om det).
  *             BMW UDS 0x19 (les feilkoder) og 0x22 (les data).
+ *             Dette håndheves også i ObdSource._bmwRequest().
  *   ALDRI:    0x2E (skriv), 0x31 (rutiner), 0x34–0x37 (flashing),
  *             0x3B, 0x27 (sikkerhetstilgang), 0x14 (slett modulkoder).
  */
@@ -243,8 +244,89 @@
     return { error, ecus: list };
   }
 
+
+  /* ---------------------------------------------------------------
+   * HØYVOLTSBATTERI (BMW SME, adresse 0x07) – UDS 0x22 ReadDataByIdentifier
+   * Tolkning fra åpen kildekode (OVMS, BMW i3/Mini SE). For G-serie (i4/iX)
+   * er de samme identifikatorene forventet, men ikke offisielt bekreftet:
+   * hver verdi sjekkes mot et rimelig område før den vises.
+   * ------------------------------------------------------------- */
+  const SME_ADDR = 0x07;
+  const u16at = (d, i) => d[i] * 256 + d[i + 1];
+  const s16at = (d, i) => { const v = u16at(d, i); return v >= 0x8000 ? v - 0x10000 : v; };
+  const u32at = (d, i) => ((d[i] * 16777216) + (d[i + 1] << 16) + (d[i + 2] << 8) + d[i + 3]);
+  const s32at = (d, i) => { const v = u32at(d, i); return v >= 0x80000000 ? v - 0x100000000 : v; };
+  const inRange = (v, lo, hi) => (typeof v === "number" && isFinite(v) && v >= lo && v <= hi) ? v : null;
+
+  const BATTERY_DIDS = {
+    0x6335: { name: "Restkapasitet (SoH)", min: 4, f: d => ({ soh: inRange(u32at(d, 0), 30, 110) }) },
+    0xDDBC: { name: "Ladenivå (SoC)", min: 2, f: d => ({
+      soc: inRange(u16at(d, 0) / 10, 0, 100),
+      socMax: d.length >= 4 ? inRange(u16at(d, 2) / 10, 0, 100) : null,
+      socMin: d.length >= 6 ? inRange(u16at(d, 4) / 10, 0, 100) : null }) },
+    0xDD68: { name: "Batterispenning", min: 2, f: d => ({ packV: inRange(u16at(d, 0) / 100, 100, 1000) }) },
+    0xDD69: { name: "Batteristrøm", min: 4, f: d => ({ current: inRange(-s32at(d, 0) / 100, -1500, 1500) }) },
+    0xDDC0: { name: "Temperaturer", min: 6, f: d => ({
+      tMin: inRange(s16at(d, 0) / 100, -40, 90), tMax: inRange(s16at(d, 2) / 100, -40, 90), tAvg: inRange(s16at(d, 4) / 100, -40, 90) }) },
+    0xDDBF: { name: "Cellespenning min/maks", min: 4, f: d => ({
+      cellMin: inRange(u16at(d, 0) / 1000, 2, 4.6), cellMax: inRange(u16at(d, 2) / 1000, 2, 4.6) }) },
+    0xDFA0: { name: "Celletilstand", min: 18, f: d => ({
+      capMin: inRange(u16at(d, 0) / 100, 1, 1000), capMax: inRange(u16at(d, 2) / 100, 1, 1000), capAvg: inRange(u16at(d, 4) / 100, 1, 1000),
+      cellMin2: inRange(u16at(d, 6) / 10000, 2, 4.6), cellMax2: inRange(u16at(d, 8) / 10000, 2, 4.6), cellAvg: inRange(u16at(d, 10) / 10000, 2, 4.6),
+      ctMin: inRange(s16at(d, 12) / 100, -40, 90), ctMax: inRange(s16at(d, 14) / 100, -40, 90) }) }
+  };
+
+  // Samler alle verdier fra rådata { did: { bytes } } til ett objekt
+  function decodeBattery(raw) {
+    const v = {};
+    Object.keys(BATTERY_DIDS).map(Number).forEach(did => {
+      const r = raw[did];
+      const def = BATTERY_DIDS[did];
+      if (!r || !r.bytes || r.bytes.length < def.min) return;
+      try { Object.entries(def.f(r.bytes)).forEach(([k, x]) => { if (x !== null) v[k] = x; }); } catch (e) { /* ugyldig */ }
+    });
+    // Cellespenning: bruk DDBF, ellers DFA0
+    if (v.cellMin == null && v.cellMin2 != null) v.cellMin = v.cellMin2;
+    if (v.cellMax == null && v.cellMax2 != null) v.cellMax = v.cellMax2;
+    if (v.cellMin != null && v.cellMax != null && v.cellMax >= v.cellMin) v.spreadMv = Math.round((v.cellMax - v.cellMin) * 1000);
+    if (v.tMin == null && v.ctMin != null) { v.tMin = v.ctMin; v.tMax = v.ctMax; }
+    if (v.packV != null && v.current != null) v.powerKw = v.packV * v.current / 1000;
+    return v;
+  }
+
+  // Vurdering i klartekst. level: good | warn | crit | unknown
+  function assessBattery(v, netKwh) {
+    const items = [];
+    if (v.soh != null) {
+      const lvl = v.soh >= 90 ? "good" : v.soh >= 80 ? "warn" : "crit";
+      const word = v.soh >= 95 ? "Utmerket" : v.soh >= 90 ? "God" : v.soh >= 80 ? "Normal slitasje" : v.soh >= 70 ? "Svekket" : "Bør sjekkes";
+      items.push({ key: "Kapasitet", level: lvl, text: `${word}: ${v.soh} % av opprinnelig kapasitet` +
+        (netKwh ? ` (ca. ${(netKwh * v.soh / 100).toFixed(1).replace(".", ",")} kWh brukbart).` : ".") });
+    } else items.push({ key: "Kapasitet", level: "unknown", text: "Bilen oppga ikke restkapasitet (SoH)." });
+
+    if (v.spreadMv != null) {
+      const lvl = v.spreadMv <= 30 ? "good" : v.spreadMv <= 60 ? "warn" : "crit";
+      const text = v.spreadMv <= 30 ? "Cellene er godt balansert" : v.spreadMv <= 60 ? "Noe ubalanse mellom cellene" : "Stor forskjell mellom cellene";
+      items.push({ key: "Cellebalanse", level: lvl, text: `${text} (${v.spreadMv} mV forskjell).` +
+        (lvl !== "good" ? " Mål på nytt etter at bilen har stått i ro i minst 30 minutter." : "") });
+    } else items.push({ key: "Cellebalanse", level: "unknown", text: "Fikk ikke lest cellespenninger." });
+
+    if (v.tMin != null && v.tMax != null) {
+      const d = v.tMax - v.tMin;
+      const lvl = v.tMax > 55 || d > 10 ? "crit" : v.tMax > 45 || d > 6 ? "warn" : "good";
+      items.push({ key: "Temperatur", level: lvl, text: lvl === "good" ? `Jevn temperatur (${fmt1(v.tMin)}–${fmt1(v.tMax)} °C).`
+        : `Temperatur ${fmt1(v.tMin)}–${fmt1(v.tMax)} °C. ${v.tMax > 45 ? "Høy temperatur." : "Ujevn temperatur i batteriet."}` });
+    } else items.push({ key: "Temperatur", level: "unknown", text: "Fikk ikke lest batteritemperatur." });
+
+    const known = items.filter(i => i.level !== "unknown");
+    const overall = !known.length ? "unknown" : known.some(i => i.level === "crit") ? "crit" : known.some(i => i.level === "warn") ? "warn" : "good";
+    return { overall, items };
+  }
+  function fmt1(x) { return x.toFixed(1).replace(".", ","); }
+
   window.OBD = {
     PIDS, PID_GROUPS, formatPid, decodeDtc, udsStatusText, decodeStatus,
-    BMW_MODULES, moduleInfo, decodeVin, parseResponse, hex2, FUEL_TYPES
+    BMW_MODULES, moduleInfo, decodeVin, parseResponse, hex2, FUEL_TYPES,
+    SME_ADDR, BATTERY_DIDS, decodeBattery, assessBattery
   };
 })();
