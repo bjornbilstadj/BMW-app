@@ -19,6 +19,7 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 
 ## Hosting and testing
 - Live via **GitHub Pages** (HTTPS is required for Web Bluetooth). Every push to `main` redeploys in ~1 minute.
+- **Commit and push finished changes directly to `main`** (the owner tests the live GitHub Pages site from the car and cannot merge pull requests). If pushing to `main` is refused, say so plainly and explain how to fix it.
 - iPhone testing uses the **Bluefy** browser (Safari has no Web Bluetooth).
 - A copy also exists as a private claude.ai artifact, but artifact pages **cannot use Bluetooth** – use GitHub Pages for adapter tests.
 - Avoid `alert/confirm/prompt` and the hash `#settings` (the claude.ai artifact copy blocks/reserves them).
