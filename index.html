@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0d12">
+  <title>1-serie Diagnose</title>
+  <meta name="claude:search" content="Mobiltilpasset diagnoseapp for BMW 1-serie med simulerte bildata. Viser turtall, kjølevæsketemperatur og batterispenning som runde målere, og lar deg lese, forklare og slette OBD2-feilkoder. Mørkt, bilinspirert design med bunnmeny, ligner et digitalt instrumentpanel eller en OBD-skanner.">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="stripe" aria-hidden="true"><span></span><span></span><span></span></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <h1>1-serie <strong>Diagnose</strong></h1>
+      <p class="sub" id="vehicleLine">BMW 1-serie</p>
+    </div>
+    <div class="conn" id="connStatus" title="Datakilde">
+      <span class="dot"></span><span id="connText">Simulator</span>
+    </div>
+  </header>
+
+  <main>
+    <!-- ============ DASHBOARD ============ -->
+    <section class="view" id="view-dashboard" data-view="dashboard">
+      <div class="mil-banner" id="milBanner" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h3l2-3h6l2 3h3v8h-3l-2 2H9l-2-2H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        <div><strong>Motorlampe tent</strong><span id="milText">Det finnes lagrede feilkoder</span></div>
+        <a href="#dtc" class="btn small ghost">Se koder</a>
+      </div>
+
+      <div class="card engine-card">
+        <div class="engine-row">
+          <div>
+            <div class="label">Motor</div>
+            <div class="engine-state" id="engineState">Av</div>
+          </div>
+          <button class="btn primary" id="engineBtn">Start motor</button>
+        </div>
+        <div class="segmented" id="scenarioSeg" role="radiogroup" aria-label="Kjøremønster">
+          <button data-scenario="idle" class="active" role="radio" aria-checked="true">Tomgang</button>
+          <button data-scenario="city" role="radio" aria-checked="false">Bykjøring</button>
+          <button data-scenario="highway" role="radio" aria-checked="false">Motorvei</button>
+        </div>
+      </div>
+
+      <div class="card gauge-card big">
+        <div class="gauge" id="gaugeRpm"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card gauge-card"><div class="gauge" id="gaugeTemp"></div></div>
+        <div class="card gauge-card"><div class="gauge" id="gaugeVolt"></div></div>
+      </div>
+
+      <div class="card stats">
+        <div><div class="label">Hastighet</div><div class="stat"><span id="statSpeed">0</span><small>km/t</small></div></div>
+        <div><div class="label">Motorlast</div><div class="stat"><span id="statLoad">0</span><small>%</small></div></div>
+        <div><div class="label">Driftstid</div><div class="stat"><span id="statRuntime">0:00</span></div></div>
+      </div>
+
+      <p class="footnote">Verdiene er simulerte. Ingen bil er tilkoblet.</p>
+    </section>
+
+    <!-- ============ FEILKODER ============ -->
+    <section class="view" id="view-dtc" data-view="dtc" hidden>
+      <div class="card">
+        <div class="section-head">
+          <div>
+            <h2>Feilkoder</h2>
+            <p class="muted" id="dtcReadInfo">Ikke lest ennå</p>
+          </div>
+          <button class="btn primary" id="readDtcBtn">Les feilkoder</button>
+        </div>
+      </div>
+
+      <ul class="dtc-list" id="dtcList"></ul>
+
+      <div class="empty card" id="dtcEmpty" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <strong>Ingen feilkoder</strong>
+        <span>Bilen har ikke lagret noen feil.</span>
+      </div>
+
+      <button class="btn danger block" id="clearDtcBtn" hidden>Slett feilkoder</button>
+
+      <div class="card sim-tools" id="simTools">
+        <div class="label">Testverktøy for simulator</div>
+        <p class="muted">Legg inn en feil i den simulerte bilen. Noen feil påvirker også målingene på dashboardet.</p>
+        <div class="inline">
+          <select id="faultSelect" aria-label="Velg feil som skal simuleres"></select>
+          <button class="btn ghost" id="injectBtn">Legg til</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ OPPSLAG ============ -->
+    <section class="view" id="view-lookup" data-view="lookup" hidden>
+      <div class="card">
+        <h2>Slå opp feilkode</h2>
+        <p class="muted">Skriv inn en kode (f.eks. P0171) eller et ord (f.eks. «termostat»).</p>
+        <div class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 16l4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <input type="search" id="lookupInput" placeholder="Søk etter kode eller ord" autocomplete="off" autocapitalize="characters">
+        </div>
+      </div>
+      <div id="lookupStructure"></div>
+      <ul class="dtc-list" id="lookupList"></ul>
+    </section>
+
+    <!-- ============ INNSTILLINGER ============ -->
+    <section class="view" id="view-settings" data-view="innstillinger" hidden>
+      <div class="card">
+        <h2>Bil</h2>
+        <label class="field">
+          <span class="label">Modell / motor</span>
+          <input type="text" id="vehicleInput" placeholder="F.eks. 118d F20 2015">
+        </label>
+      </div>
+
+      <div class="card">
+        <h2>Datakilde</h2>
+        <label class="radio">
+          <input type="radio" name="source" value="sim" checked>
+          <span><strong>Simulator</strong><small>Test appen uten bil og adapter</small></span>
+        </label>
+        <label class="radio disabled">
+          <input type="radio" name="source" value="obd" disabled>
+          <span><strong>OBD2-adapter</strong><small>Kommer: Bluetooth- eller USB-adapter (ELM327)</small></span>
+        </label>
+      </div>
+
+      <div class="card">
+        <h2>Om appen</h2>
+        <p class="muted">Versjon 0.1. Feilkodeforklaringene er veiledende. Ved alvorlige feil bør bilen sjekkes av et verksted.</p>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar" aria-label="Hovedmeny">
+    <a href="#dashboard" data-tab="dashboard">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16a8 8 0 1 1 16 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M12 16l4-5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <span>Dashboard</span>
+    </a>
+    <a href="#dtc" data-tab="dtc">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v4M12 17v.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <span>Feilkoder</span>
+      <b class="badge" id="tabBadge" hidden>0</b>
+    </a>
+    <a href="#lookup" data-tab="lookup">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h10l4 4v12H5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9 12h6M9 16h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <span>Oppslag</span>
+    </a>
+    <a href="#innstillinger" data-tab="innstillinger">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <span>Innstillinger</span>
+    </a>
+  </nav>
+
+  <!-- Detaljark for en feilkode -->
+  <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+  <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" hidden>
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <button class="sheet-close" id="sheetClose" aria-label="Lukk">&times;</button>
+    <div id="sheetBody"></div>
+  </div>
+
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <script src="js/dtc-database.js"></script>
+  <script src="js/datasources.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
