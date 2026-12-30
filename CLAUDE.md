@@ -59,4 +59,4 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 4. Later maybe: wrap as a native iOS app with Capacitor.
 
 ## Releases
-- CSS/JS are loaded with `?v=<version>` in `index.html` to defeat GitHub Pages/browser caching (max-age 10 min). **Bump the `?v=` on every change**, together with the version text in Innstillinger → Om appen.
+- CSS/JS are loaded with `?v=<version>` in `index.html` to defeat GitHub Pages/browser caching (max-age 10 min). **Bump the `?v=` on every change**, together with `APP_VERSION` in `js/app.js` and the version text in Innstillinger → Om appen.

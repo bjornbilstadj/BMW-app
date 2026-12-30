@@ -22,6 +22,7 @@
   const sources = { sim: new SimulatedSource(), obd: new ObdSource() };
   let source = sources.sim;
   let connected = false;
+  const APP_VERSION = "1.9.1";
   let supported = [];
   let currentView = "dashboard";
 
@@ -541,6 +542,8 @@
     const nAct = (m) => m.dtcs.filter(isActive).length;
     const active = res.reduce((s, m) => s + nAct(m), 0), all = res.reduce((s, m) => s + m.dtcs.length, 0);
     $("scanInfo").textContent = `${cancelled ? "Avbrutt · " : ""}Lest kl. ${timeNow()} · ${res.length} styreenheter svarte · Aktive feil nå: ${active} · Ikke aktive: ${all - active}`;
+    $("copyDtcBtn").hidden = $("copyDtcNote").hidden = !res.length;
+    last.modulesInfo = { time: new Date(), cancelled: !!cancelled };
     $("moduleNote").hidden = !res.some(m => m.dtcs.length);
     $("clearAllModulesBtn").hidden = !res.some(m => m.dtcs.length);
     $("clearAllNote").hidden = $("clearAllModulesBtn").hidden;
@@ -934,6 +937,25 @@
     if (source.kind === "sim") L.push("", "(Data fra simulator)");
     return L.join("\n");
   }
+
+  // Rapport med bare feilkoder (uten VIN). Statusbyten tas med, så tolkningen kan kontrolleres.
+  function dtcReport() {
+    const mods = last.modules || [], info = last.modulesInfo || {}, L = [];
+    const all = mods.flatMap(m => m.dtcs), act = all.filter(isActive).length;
+    L.push("FEILKODERAPPORT – " + (info.time || new Date()).toLocaleString("nb-NO") + " · app " + APP_VERSION + (info.cancelled ? " · AVBRUTT, ikke alle er sjekket" : ""));
+    L.push("Bil: " + ($("vehicleLine").textContent || "–"));
+    L.push(`Styreenheter som svarte: ${mods.length} · Aktive koder: ${act} · Ikke aktive: ${all.length - act}`);
+    if (last.dtcs) DTC_GROUPS.forEach(g => L.push(g.title + " motorkoder: " + (last.dtcs[g.key].join(", ") || "ingen")));
+    L.push("", "Kode [status] merkelapp");
+    mods.slice().sort((a, b) => a.addr - b.addr).forEach(m => {
+      L.push("0x" + hex2(m.addr) + " " + moduleInfo(m.addr).short + ": " + (m.error || (m.dtcs.length ? "" : "ingen koder")) +
+        (m.rest ? " (OBS: " + m.rest + " byte til overs i svaret)" : ""));
+      m.dtcs.forEach(d => L.push("  " + d.code + " [" + hex2(d.status) + "] " + udsStatusText(d.status).text.toLowerCase()));
+    });
+    if (source.kind === "sim") L.push("", "(Data fra simulator)");
+    return L.join("\n");
+  }
+  $("copyDtcBtn").addEventListener("click", () => copyText(dtcReport()));
 
   $("reportBtn").addEventListener("click", () => copyText(buildReport()));
 
@@ -1452,7 +1474,7 @@
     $("clearDtcBtn").hidden = true; $("clearNote").hidden = true;
     $("dtcReadInfo").textContent = "Ikke lest ennå";
     $("moduleList").innerHTML = ""; $("moduleNote").hidden = true;
-    $("clearAllModulesBtn").hidden = true; $("clearAllNote").hidden = true;
+    $("copyDtcBtn").hidden = $("copyDtcNote").hidden = $("clearAllModulesBtn").hidden = true; $("clearAllNote").hidden = true;
     $("scanInfo").textContent = "Airbag, bremser, girkasse, lys, klima og mer";
     $("infoReadInfo").textContent = "Ikke lest ennå";
     renderStatusBadges(); renderVehicle(); renderLive(); renderDashboard();

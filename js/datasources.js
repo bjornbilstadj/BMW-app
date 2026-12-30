@@ -794,7 +794,7 @@
       for (let j = 3; j + 3 < ok.length; j += 4) {
         dtcs.push({ code: hex2(ok[j]) + hex2(ok[j + 1]) + hex2(ok[j + 2]), status: ok[j + 3] });
       }
-      return { dtcs };
+      return { dtcs, mask: ok[2], len: ok.length, rest: (ok.length - 3) % 4 };
     }
 
     // Les feilkoder (UDS 19 02 0C: lagrede og ventende) fra en liste styreenheter
