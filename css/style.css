@@ -518,3 +518,11 @@ select:focus, input:focus { outline: none; border-color: var(--accent); }
 .cell-table span { color: var(--text-2); font-size: 12px; }
 .cell-table b { font-weight: 600; font-size: 14px; }
 .cell-table em { flex-basis: 100%; font-style: normal; font-size: 11px; color: var(--text-2); }
+
+/* ===== Forklaring av BMW-koder ===== */
+.module-codes li { flex-wrap: wrap; }
+.code-text { flex-basis: 100%; margin: 0 0 6px; font-size: 13px; color: var(--text-2); }
+.code-text b { color: var(--text); font-weight: 600; }
+.code-text i { font-style: normal; color: var(--text-3); }
+.old-codes summary { padding: 12px 0 4px; cursor: pointer; font-size: 14px; color: var(--text-2); }
+.module-codes .tag.lagret { color: var(--text-2); background: var(--surface-2); }

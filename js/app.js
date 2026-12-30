@@ -6,7 +6,7 @@
 
   const $ = (id) => document.getElementById(id);
   const DB = window.DTC_DATABASE;
-  const { PIDS, PID_GROUPS, formatPid, udsStatusText, BMW_MODULES, moduleInfo, decodeVin, hex2,
+  const { PIDS, PID_GROUPS, formatPid, udsStatusText, bmwDtcInfo, BMW_MODULES, moduleInfo, decodeVin, hex2,
     SME_ADDR, BATTERY_DIDS, decodeBattery, assessBattery } = window.OBD;
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -528,24 +528,33 @@
       (failed ? ` ${failed} styreenhet(er) avviste slettingen.` : ""), 8000);
   });
 
+  // Én BMW-kode med merkelapp og kort forklaring
+  function bmwCodeHtml(d) {
+    const st = udsStatusText(d.status), i = bmwDtcInfo(d.code);
+    return `<li><span class="dtc-code">${d.code}</span><span class="tag ${st.key}">${st.text}</span>
+      <p class="code-text"><b>${esc(i.kind)}.</b> ${esc(i.text)}${i.known ? "" : ` <i>Nøyaktig forklaring mangler.</i>`}</p></li>`;
+  }
+  const isActive = (d) => udsStatusText(d.status).key === "aktiv";
+
   function renderModules(res, cancelled) {
     last.modules = res;
-    const withFaults = res.filter(m => m.dtcs.length).length;
-    $("scanInfo").textContent = `${cancelled ? "Avbrutt · " : ""}Lest kl. ${timeNow()} · ${res.length} styreenheter svarte, ${withFaults} med feil`;
+    const nAct = (m) => m.dtcs.filter(isActive).length;
+    const active = res.reduce((s, m) => s + nAct(m), 0), all = res.reduce((s, m) => s + m.dtcs.length, 0);
+    $("scanInfo").textContent = `${cancelled ? "Avbrutt · " : ""}Lest kl. ${timeNow()} · ${res.length} styreenheter svarte · Aktive feil nå: ${active} · Ikke aktive: ${all - active}`;
     $("moduleNote").hidden = !res.some(m => m.dtcs.length);
     $("clearAllModulesBtn").hidden = !res.some(m => m.dtcs.length);
     $("clearAllNote").hidden = $("clearAllModulesBtn").hidden;
-    const sorted = res.slice().sort((a, b) => b.dtcs.length - a.dtcs.length || a.addr - b.addr);
+    const sorted = res.slice().sort((a, b) => nAct(b) - nAct(a) || b.dtcs.length - a.dtcs.length || a.addr - b.addr);
     $("moduleList").innerHTML = sorted.map(m => {
       const info = moduleInfo(m.addr);
       const n = m.dtcs.length;
       const state = m.error ? `<span class="tag historikk">Ingen data</span>`
-        : n ? `<span class="tag lagret">${n === 1 ? "1 feil" : n + " feil"}</span>` : `<span class="tag ok">OK</span>`;
-      const codes = n ? `<ul class="module-codes">${m.dtcs.map(d => {
-        const st = udsStatusText(d.status);
-        return `<li><span class="dtc-code">${d.code}</span><span class="tag ${st.key}">${st.text}</span></li>`;
-      }).join("")}</ul>` : (m.error ? `<p class="muted small">${esc(m.error)}</p>` : "");
-      return `<li class="module ${n ? "has-faults" : ""}">
+        : nAct(m) ? `<span class="tag aktiv">${nAct(m)} aktiv${nAct(m) > 1 ? "e" : ""}</span>`
+        : n ? `<span class="tag historikk">${n} ikke aktiv${n > 1 ? "e" : ""}</span>` : `<span class="tag ok">OK</span>`;
+      const act = m.dtcs.filter(isActive), old = m.dtcs.filter(d => !isActive(d));
+      const codes = n ? (act.length ? `<ul class="module-codes">${act.map(bmwCodeHtml).join("")}</ul>` : "") +
+        (old.length ? `<details class="old-codes"><summary>Vis ${old.length} som ikke ${old.length > 1 ? "er aktive" : "er aktiv"}</summary><ul class="module-codes">${old.map(bmwCodeHtml).join("")}</ul></details>` : "") : (m.error ? `<p class="muted small">${esc(m.error)}</p>` : "");
+      return `<li class="module ${nAct(m) ? "has-faults" : ""}">
         <div class="module-head"><span class="module-short">${esc(info.short)}</span>
         <span class="dtc-main"><div class="dtc-title">${esc(info.name)}</div><div class="dtc-system">Adresse 0x${hex2(m.addr)}</div></span>${state}</div>
         ${codes}${n && m.addr === 0x01 ? `<a class="module-guide" href="#guide-sbe">Airbaglampe? Se veiledning for setesensor ›</a>` : ""}
@@ -804,8 +813,7 @@
     renderCells(v);
 
     $("batDtcs").innerHTML = raw.dtcs.length
-      ? `<ul class="module-codes">${raw.dtcs.map(d => { const st = udsStatusText(d.status);
-          return `<li><span class="dtc-code">${d.code}</span><span class="tag ${st.key}">${st.text}</span></li>`; }).join("")}</ul>`
+      ? `<ul class="module-codes">${raw.dtcs.map(bmwCodeHtml).join("")}</ul>`
       : `<p class="muted">${raw.dtcError ? esc(raw.dtcError) : "Ingen feilkoder."}</p>`;
 
     $("batRaw").innerHTML = Object.keys(BATTERY_DIDS).map(Number).map(did => {

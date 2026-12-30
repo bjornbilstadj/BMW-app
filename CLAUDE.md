@@ -44,7 +44,7 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 - DIDs and scaling come from OVMS `vehicle_bmwi3` (i3/Mini SE): 6335 SoH (uint32 %), DDBC SoC/max/min (/10), DD68 pack V (/100), DD69 current (-sint32/100), DDC0 temps (sint16/100), DDBF cell min/max (/1000), DFA0 cell state (cap /100 Ah, cell V /10000, temps /100).
 - **Real i4 result (2026-12-30, OBDLink CX via Bluefy):** connection and SME reads work. DDC0 (temps) is valid; DDBC answers only zeros (ignored); 6335/DD68/DD69/DDBF/DFA0 do not exist. v1.7.2 adds Gen5 DIDs from Battery-Emulator `BMW-IX-BATTERY` (E545 SoH, E5CE SoC, E5C7 energy, E553 cell min/max, E54D pack V, E561 current) – the i4 answers E545/E553/E561 (first frame seen), full values not confirmed yet. **Flow control:** `ATFCSM1` is refused ("?") until `ATFCSH` and `ATFCSD` are set; before v1.7.3 the order was wrong, so the first session after connecting got truncated multi-frame replies (and falsely "no DTCs"). A second run on the i4 was also truncated, so the order may not be the only cause: v1.7.3 tries four flow-control setups (`_setFlowControl`) and adds a «Teknisk» section with raw replies to the battery report. SME had DTC CAD450 (per a public code list: message from the charger unit, CombinedChargerUnit10msNo2, missing).
 - **v1.7.3 confirmed on the real i4 (2026-12-30):** full replies with setup 0. SoH 91.0 % (E545 bytes 0–1 and 10–11 look like nominal/actual capacity 210.6/191.7 Ah = 91 %), 399.7 V = 108 cells, E5C7 26.7/69.2 kWh = 39 % = what the car display shows, E5CE 45.2 % is raw SoC of the whole pack.
-- **v1.8:** E554 = voltage per cell (2 bytes each, mV); chart + table in `renderCells()`. **Not yet confirmed on the i4**; physical position of cell numbers is unknown. The parser rejects multi-frame replies with a missing part.
+- **v1.8:** E554 = voltage per cell (2 bytes each, mV); chart + table in `renderCells()`. Owner reports it works on the i4; physical position of cell numbers is unknown. The parser rejects multi-frame replies with a missing part.
 - Values not listed as confirmed above are unconfirmed for the i4. Each value is range-checked in `decodeBattery()`; the raw bytes are shown and included in the copied report so they can be checked.
 
 ## Coding tab (v1.2)
@@ -54,7 +54,7 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 
 ## Roadmap
 1. Test v1.0 on the real cars (F20 and i4) and fix what the real adapter does differently.
-2. Explanations for BMW module fault codes (6-hex-digit codes).
+2. Explanations for BMW module fault codes (6-hex-digit codes): v1.9 shows a general category (`bmwDtcInfo()` in obd.js) and splits active from non-active; add exact texts to `BMW_DTC` for the codes the owner actually sends, only with a known source.
 3. Verify the HV battery test on the real i4 (see below) and adjust DIDs/scaling from the raw data the owner sends.
 4. Later maybe: wrap as a native iOS app with Capacitor.
 

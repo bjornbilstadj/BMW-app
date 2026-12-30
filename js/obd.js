@@ -114,6 +114,25 @@
   }
 
   /* ---------------------------------------------------------------
+   * FORKLARING AV BMW-KODER (seks tegn fra styreenhetene)
+   * BMW_DTC: bare koder med kjent kilde. Andre koder får en generell forklaring ut fra
+   * de to øverste bitene i koden (ISO 15031-6: P drivlinje, C understell, B karosseri, U nettverk).
+   * ------------------------------------------------------------- */
+  const BMW_DTC = {
+    CAD450: "Melding fra ladeenheten mangler. Batteristyringen hørte ikke fra ladeenheten en stund. Det er en kommunikasjonsfeil, ikke en feil på battericellene."
+  };
+  const BMW_DTC_KIND = [
+    { kind: "Drivlinje", text: "Gjelder motor, batteri, lading eller kraftoverføring." },
+    { kind: "Understell", text: "Gjelder bremser, styring, hjul eller fjæring." },
+    { kind: "Karosseri", text: "Gjelder karosseri, komfort, lys eller sikkerhetsutstyr." },
+    { kind: "Kommunikasjon", text: "En styreenhet fikk ikke, eller fikk ugyldig, melding fra en annen. Er den bare lagret, er det ofte et kort avbrudd." }
+  ];
+  function bmwDtcInfo(code) {
+    const k = BMW_DTC_KIND[parseInt(code.slice(0, 2), 16) >> 6] || BMW_DTC_KIND[0];
+    return BMW_DTC[code] ? { kind: k.kind, text: BMW_DTC[code], known: true } : { kind: k.kind, text: k.text, known: false };
+  }
+
+  /* ---------------------------------------------------------------
    * BEREDSKAPSTESTER (modus 01 PID 01)
    * ------------------------------------------------------------- */
   const MONITORS_SPARK = ["Katalysator", "Oppvarmet katalysator", "Fordampningsanlegg (EVAP)", "Sekundærluft",
@@ -402,7 +421,7 @@
   function fmt1(x) { return x.toFixed(1).replace(".", ","); }
 
   window.OBD = {
-    PIDS, PID_GROUPS, formatPid, decodeDtc, udsStatusText, decodeStatus,
+    PIDS, PID_GROUPS, formatPid, decodeDtc, udsStatusText, bmwDtcInfo, decodeStatus,
     BMW_MODULES, moduleInfo, decodeVin, parseResponse, hex2, FUEL_TYPES,
     SME_ADDR, BATTERY_DIDS, decodeBattery, assessBattery, canClearModule,
     CODING_WRITE_ADDRS, canWriteCoding, CODING_READ_REQS, codingWriteReq, diffBackups, sameBytes
