@@ -80,9 +80,10 @@
     if (connected) { source.disconnect(); return; }
     try {
       await source.connect();
-      toast("Tilkoblet bilen");
+      if (source.limited) toast("Adapteren er tilkoblet, men bilen svarte ikke på standard OBD2. Er tenningen på? Elbiler: prøv skanning av styreenheter.", 9000);
+      else toast("Tilkoblet bilen");
     } catch (e) {
-      toast(e.message, 6000);
+      toast(e.message, 12000);
     }
   }
   document.addEventListener("click", e => {
@@ -1261,6 +1262,7 @@
     if (needConnection()) return false;
     if (!$("codingRiskOk").checked) { toast("Kryss av for at du forstår risikoen (steg 3) først.", 5000); return false; }
     if (source.kind === "obd") {
+      if (source.limited) { toast("Koding er sperret: appen får ikke bekreftet at motoren er av, fordi bilen ikke svarer på standard OBD2.", 7000); return false; }
       const v = await source.readVoltage().catch(() => null);
       if (v && v < 12.2) { toast(`Batterispenningen er ${v.toFixed(1)} V. Koble til batterilader før koding (minst 12,2 V).`, 7000); return false; }
       const rpm = (await source.readPids([0x0C]).catch(() => ({})))[0x0C];

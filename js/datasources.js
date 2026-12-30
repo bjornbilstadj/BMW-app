@@ -378,52 +378,129 @@
         throw new Error("Ingen adapter ble valgt.");
       }
       this.device = device;
-      device.addEventListener("gattserverdisconnected", () => {
-        this.rx = this.tx = null;
-        this._status("av", "Adapteren ble koblet fra");
-      });
+      this.limited = false;
+      this._connecting = true;
+      this._closed = false;
+      if (!device._bmwListener) {
+        device._bmwListener = true;
+        device.addEventListener("gattserverdisconnected", () => {
+          if (this.device !== device) return;
+          this.rx = this.tx = null;
+          this._abortPending("Adapteren ble koblet fra.");
+          if (!this._connecting && !this._closed) this._status("av", "Adapteren ble koblet fra");
+        });
+      }
 
+      let step = "Bluetooth";
       try {
-        this._status("kobler", "Kobler til " + (device.name || "adapter") + "…");
-        const server = await device.gatt.connect();
-        await this._findCharacteristics(server);
-        await this.rx.startNotifications();
-        this.rx.addEventListener("characteristicvaluechanged", this._onNotify);
+        await this._openLink(device);
 
+        step = "oppstart av adapter";
         this._status("kobler", "Starter adapteren…");
-        await this._cmd("ATZ", 5000).catch(() => {});
-        await sleep(300);
-        for (const c of ["ATE0", "ATL0", "ATS1", "ATH1", "ATAT1", "ATSP0"]) await this._cmd(c);
+        // Ikke ATZ: full omstart kan bryte Bluetooth-forbindelsen. ATD setter standardoppsett.
+        for (const c of ["ATD", "ATE0", "ATL0", "ATS1", "ATH1", "ATAT1", "ATSP0"]) await this._cmd(c);
         this.adapter = (await this._cmd("ATI")).trim();
         const sti = (await this._cmd("STI").catch(() => "?")).trim();
-        if (sti && sti !== "?") this.adapter = sti;
+        if (sti && !sti.includes("?")) this.adapter = sti;
 
+        step = "kontakt med bilen";
         this._status("kobler", "Søker etter bilens protokoll…");
-        const r = await this._cmd("0100", 20000);
+        const r = await this._cmd("0100", 30000);
         const dp = (await this._cmd("ATDPN")).trim().toUpperCase().replace(/^A/, "");
         this.protocol = parseInt(dp, 16) || 0;
         if (this.protocol > 9) this.protocol = 6; // brukerdefinert CAN – behandles som 11-bit
         const first = parseResponse(r, this._parseOpts);
-        if (!first.ecus.length) {
-          throw new Error("Fikk ikke kontakt med bilen. Sjekk at tenningen er på og at adapteren sitter godt i OBD-uttaket.");
+        if (first.ecus.length) {
+          this.supported = await this._readSupported(first);
+        } else {
+          // Elbiler svarer ikke alltid på standard OBD2. Behold forbindelsen, og bruk CAN 11-bit
+          // så skanning av styreenheter og batteritest kan prøves. Koding er sperret i app.js.
+          this.limited = true;
+          this.supported = [];
+          await this._cmd("ATSP6");
+          this.protocol = 6;
         }
-        this.supported = await this._readSupported(first);
-        this._status("tilkoblet", (device.name || "Adapter") + " · " + (PROTOCOLS[this.protocol] || "OBD2"));
+        if (!device.gatt.connected) throw new Error("Adapteren ble koblet fra.");
+        this._connecting = false;
+        this._status("tilkoblet", (device.name || "Adapter") + " · " +
+          (this.limited ? "bilen svarte ikke på standard OBD2" : (PROTOCOLS[this.protocol] || "OBD2")));
       } catch (e) {
         this.disconnect();
-        this._status("feil", "Tilkobling feilet");
-        throw e;
+        const err = new Error("Stoppet ved " + step + ": " + ((e && e.message) || e));
+        this._status("feil", err.message);
+        throw err;
+      } finally {
+        this._connecting = false;
       }
     }
 
+    // Åpne Bluetooth og vent til adapteren svarer. iPhone kan bryte forbindelsen mens
+    // paringen pågår, så hele oppkoblingen prøves inntil tre ganger.
+    async _openLink(device) {
+      let lastErr;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          this._status("kobler", "Kobler til " + (device.name || "adapter") + (attempt > 1 ? " (forsøk " + attempt + ")" : "") + "…");
+          const server = await device.gatt.connect();
+          await this._findCharacteristics(server);
+          this.rx.addEventListener("characteristicvaluechanged", this._onNotify);
+          await this._waitForAdapter(device);
+          return;
+        } catch (e) {
+          lastErr = e;
+          this.rx = this.tx = null;
+          if (device.gatt.connected) break;   // forbindelsen står, men adapteren er stum – nytt forsøk hjelper ikke
+          if (attempt < 3) await sleep(1500);
+        }
+      }
+      throw lastErr;
+    }
+
+    // Send ATI til adapteren svarer. Gir tid til å godta paring / taste PIN.
+    async _waitForAdapter(device) {
+      const end = Date.now() + 45000;
+      let lastErr = null, notifying = false;
+      this._status("kobler", "Venter på adapteren. Godta paring hvis iPhonen spør (PIN 123456)…");
+      while (Date.now() < end) {
+        if (!device.gatt.connected || !this.rx) throw new Error("Adapteren ble koblet fra under paringen.");
+        try {
+          if (!notifying) { await this.rx.startNotifications(); notifying = true; }
+          this._discard = false;
+          await this._cmd("ATI", 3000);
+          await sleep(400);          // la eventuelle forsinkede svar komme inn, og kast dem
+          this._discard = false;
+          this._buf = "";
+          return;
+        } catch (e) { lastErr = e; await sleep(700); }
+      }
+      throw lastErr || new Error("Adapteren svarte ikke.");
+    }
+
+    // Avbryt kommandoen som venter på svar når forbindelsen er borte
+    _abortPending(message) {
+      this._buf = "";
+      this._discard = false;
+      clearTimeout(this._timer);
+      const rej = this._reject;
+      this._resolve = this._reject = null;
+      if (rej) rej(new Error(message));
+    }
+
     disconnect() {
+      this._closed = true;
       try { if (this.device && this.device.gatt.connected) this.device.gatt.disconnect(); } catch (e) { /* ignorer */ }
       this.rx = this.tx = null;
+      this._abortPending("Adapteren ble koblet fra.");
       this._status("av", "Ikke tilkoblet");
     }
 
     async _findCharacteristics(server) {
-      const services = await server.getPrimaryServices();
+      // Spør etter kjente OBD-tjenester først (OBDLink CX: FFF0), ellers let i alle
+      let services = [];
+      for (const uuid of BLE_SERVICES) {
+        try { services = [await server.getPrimaryService(uuid)]; break; } catch (e) { /* finnes ikke */ }
+      }
+      if (!services.length) services = await server.getPrimaryServices();
       for (const svc of services) {
         let rx = null, tx = null;
         for (const ch of await svc.getCharacteristics()) {
@@ -468,6 +545,7 @@
         if (!this.tx) { reject(new Error("Adapteren er ikke tilkoblet.")); return; }
         this._buf = "";
         this._resolve = resolve;
+        this._reject = reject;
         this._timer = setTimeout(() => {
           this._resolve = null;
           this._discard = true;
