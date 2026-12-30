@@ -698,15 +698,56 @@
         // Rekkefølgen er viktig: adapteren avviser ATFCSM1 ("?") til både ATFCSH og ATFCSD er satt.
         // Uten ATFCSM1 får bilen aldri klarsignal, og lange svar stopper etter første del.
         for (const c of ["ATSH6F1", "ATFCSH6F1", "ATFCSD00300000", "ATST64"]) await this._cmd(c);
-        if ((await this._cmd("ATFCSM1")).includes("?")) throw new Error("Adapteren godtok ikke oppsettet for lange svar (ATFCSM1).");
+        this.diag = ["Adapter: " + this.adapter];
+        this._fcTried = false;
+        this._alive = new Set();
+        await this._setFlowControl(0, this._fcMode || 0);
         const cea = await this._cmd("ATCEA00");
         if (cea.includes("?")) throw new Error("Adapteren støtter ikke BMW-adressering (ATCEA).");
         return await fn();
       } finally {
         // Tilbake til vanlig OBD2-oppsett
         this._bmwAddr = null;
-        for (const c of ["ATCEA", "ATCRA", "ATFCSM0", "ATSH7DF", "ATST32"]) await this._cmd(c).catch(() => {});
+        for (const c of ["ATCEA", "ATCRA", "ATFCSM0", "ATSH7DF", "ATAT1", "ATST32"]) await this._cmd(c).catch(() => {});
       }
+    }
+
+    // Klarsignal (flytkontroll) for lange svar. Adaptere håndterer utvidet adressering ulikt,
+    // så appen prøver flere oppsett til lange svar kommer helt fram, og husker det som virket.
+    //   0: egen melding med styreenhetens adresse   1: adapterens automatikk
+    //   2: egen melding uten adresse                3: som 0, men med lang ventetid
+    async _setFlowControl(addr, mode) {
+      const cmds = mode === 1 ? ["ATFCSM0"] : ["ATFCSH6F1", "ATFCSD" + (mode === 2 ? "" : hex2(addr)) + "300000", "ATFCSM1"];
+      cmds.push(...(mode === 3 ? ["ATAT0", "ATSTFF"] : ["ATAT1", "ATST64"]));
+      const bad = [];
+      for (const c of cmds) if ((await this._cmd(c)).includes("?")) bad.push(c);
+      if (bad.length) this._note("Oppsett " + mode + " avvist: " + bad.join(", "));
+      this._fcMode = mode;
+    }
+
+    _note(text) { if (this.diag && this.diag.length < 14) this.diag.push(text); }
+
+    async _readRaw(req) {
+      const raw = await this._cmd(req, 6000).catch(e => { this._note(req + ": " + e.message); return null; });
+      return raw == null ? null : Object.assign(parseResponse(raw, Object.assign({}, this._parseOpts, { extended: true })), { raw: raw.trim().replace(/[\r\n]+/g, " | ") });
+    }
+
+    // Avkuttet lesesvar: vent til styreenheten har gitt opp forrige svar (ca. 1 s), og prøv neste oppsett.
+    async _retryIncomplete(addr, req, res) {
+      const start = this._fcMode;
+      this._note("Oppsett " + start + ", " + req + ": " + res.raw);
+      await sleep(1200);
+      if (this._fcTried) return res;                    // alle oppsett er alt prøvd i denne økten
+      for (const mode of [0, 1, 2, 3].filter(m => m !== start)) {
+        await this._setFlowControl(addr, mode);
+        const r = await this._readRaw(req);
+        this._note("Oppsett " + mode + ", " + req + ": " + (r ? r.raw || "(tomt)" : "ikke svar"));
+        if (r && r.ecus.length && !r.incomplete) return r;
+        await sleep(1200);
+      }
+      this._fcTried = true;
+      await this._setFlowControl(addr, 0);
+      return res;
     }
 
     // Én forespørsel til én styreenhet.
@@ -720,22 +761,24 @@
       if (this._bmwAddr !== addr) {
         const a = hex2(addr);
         await this._cmd("ATCEA" + a);
-        await this._cmd("ATFCSD" + a + "300000");
+        if (this._fcMode === 0 || this._fcMode === 3) await this._cmd("ATFCSD" + a + "300000");
         await this._cmd("ATCRA6" + a);
         this._bmwAddr = addr;
       }
-      let res = await this._request(req, 5000, { extended: true }).catch(() => null);
+      let res = await this._readRaw(req);
+      if (isRead && (!res || !res.ecus.length) && this._alive.has(addr)) {
+        await sleep(1200);                              // styreenheten har svart før – gi den en ny sjanse
+        res = await this._readRaw(req);
+      }
+      if (res && res.ecus.length) this._alive.add(addr);
       if (res && this._find(res, [0x7F, parseInt(req.slice(0, 2), 16), 0x78])) {
         // Styreenheten ba om mer tid – prøv igjen med lengre ventetid
         await this._cmd("ATSTFF");
-        res = await this._request(req, 8000, { extended: true }).catch(() => null);
-        await this._cmd("ATST64");
+        res = await this._readRaw(req);
+        await this._cmd(this._fcMode === 3 ? "ATSTFF" : "ATST64");
       }
       // Avkuttet svar på en lesekommando: prøv på nytt (aldri for sletting eller skriving)
-      for (let i = 0; isRead && res && res.incomplete && i < 2; i++) {
-        await sleep(300);
-        res = (await this._request(req, 5000, { extended: true }).catch(() => null)) || res;
-      }
+      if (isRead && res && res.incomplete) res = await this._retryIncomplete(addr, req, res);
       return res && res.ecus.length ? res : null;
     }
 
@@ -910,6 +953,7 @@
         const res = await this._bmwRequest(addr, "19020C");
         if (res) { out.responded = true; const r = this._parseDtcs(res); out.dtcs = r.dtcs; out.dtcError = r.error; }
         else out.dtcError = "Fikk ikke svar – feilkodene ble ikke lest";
+        out.diag = this.diag.concat("Oppsett til slutt: " + this._fcMode);
         return out;
       });
     }

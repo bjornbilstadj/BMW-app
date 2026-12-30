@@ -828,6 +828,7 @@
       const r = b.raw.dids[did] || {};
       L.push("    22" + did.toString(16).toUpperCase() + ": " + (r.bytes ? r.bytes.map(hex2).join(" ") : (r.error || "–")));
     });
+    if (b.raw.diag) { L.push("  Teknisk:"); b.raw.diag.forEach(x => L.push("    " + x)); }
     return L;
   }
 
