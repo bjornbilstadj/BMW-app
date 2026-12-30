@@ -246,11 +246,12 @@
       }
     }
     // Ufullstendige flerrammemeldinger tas med som de er
+    const incomplete = pending.size > 0;
     pending.forEach((p, id) => ecu(id).msgs.push(p.bytes));
 
     const list = [...ecus.values()].sort((a, b) => a.id.localeCompare(b.id));
     if (list.length) error = null;
-    return { error, ecus: list };
+    return { error, ecus: list, incomplete };
   }
 
 

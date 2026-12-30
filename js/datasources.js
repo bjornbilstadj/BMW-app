@@ -695,7 +695,10 @@
       }
       this._bmwAddr = null;
       try {
-        for (const c of ["ATSH6F1", "ATFCSH6F1", "ATFCSM1", "ATST64"]) await this._cmd(c);
+        // Rekkefølgen er viktig: adapteren avviser ATFCSM1 ("?") til både ATFCSH og ATFCSD er satt.
+        // Uten ATFCSM1 får bilen aldri klarsignal, og lange svar stopper etter første del.
+        for (const c of ["ATSH6F1", "ATFCSH6F1", "ATFCSD00300000", "ATST64"]) await this._cmd(c);
+        if ((await this._cmd("ATFCSM1")).includes("?")) throw new Error("Adapteren godtok ikke oppsettet for lange svar (ATFCSM1).");
         const cea = await this._cmd("ATCEA00");
         if (cea.includes("?")) throw new Error("Adapteren støtter ikke BMW-adressering (ATCEA).");
         return await fn();
@@ -728,10 +731,16 @@
         res = await this._request(req, 8000, { extended: true }).catch(() => null);
         await this._cmd("ATST64");
       }
+      // Avkuttet svar på en lesekommando: prøv på nytt (aldri for sletting eller skriving)
+      for (let i = 0; isRead && res && res.incomplete && i < 2; i++) {
+        await sleep(300);
+        res = (await this._request(req, 5000, { extended: true }).catch(() => null)) || res;
+      }
       return res && res.ecus.length ? res : null;
     }
 
     _parseDtcs(res) {
+      if (res.incomplete) return { dtcs: [], error: "Ufullstendig svar – feilkodene ble ikke lest" };
       const ok = this._find(res, [0x59, 0x02]);
       if (!ok) {
         const neg = this._find(res, [0x7F, 0x19]);
@@ -802,7 +811,7 @@
 
     async _readCodingBlock(addr, req) {
       const res = await this._bmwRequest(addr, req);
-      if (!res) return null;
+      if (!res || res.incomplete) return null;            // aldri bruk en avkuttet kodeblokk
       const sid = parseInt(req.slice(0, 2), 16) + 0x40;
       const idLen = req.length / 2 - 1;                 // 1A80 → 1, 21xx → 1, 22xxxx → 2
       const prefix = [sid]; for (let i = 0; i < idLen; i++) prefix.push(parseInt(req.substr(2 + i * 2, 2), 16));
@@ -892,6 +901,7 @@
           if (!res) { out.dids[did] = { error: "Ingen svar" }; continue; }
           out.responded = true;
           const m = this._find(res, [0x62, did >> 8, did & 0xFF]);
+          if (m && res.incomplete) { out.dids[did] = { error: "Ufullstendig svar (" + m.slice(3).map(hex2).join(" ") + " …)" }; continue; }
           if (m) { out.dids[did] = { bytes: m.slice(3) }; continue; }
           const neg = this._find(res, [0x7F, 0x22]);
           out.dids[did] = { error: neg ? (neg[2] === 0x31 ? "Finnes ikke på denne bilen" : "Avvist (kode " + hex2(neg[2]) + ")") : "Uventet svar" };
@@ -899,6 +909,7 @@
         onProgress && onProgress(dids.length + 1, dids.length + 1, null);
         const res = await this._bmwRequest(addr, "19020C");
         if (res) { out.responded = true; const r = this._parseDtcs(res); out.dtcs = r.dtcs; out.dtcError = r.error; }
+        else out.dtcError = "Fikk ikke svar – feilkodene ble ikke lest";
         return out;
       });
     }

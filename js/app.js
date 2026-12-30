@@ -502,7 +502,8 @@
       if (mod) { mod.dtcs = after.dtcs; mod.error = after.error; }
       renderModules(last.modules || [], false);
       const name = moduleInfo(addr).short;
-      toast(after.dtcs.length
+      if (after.error) toast(`${name}: sletting er sendt, men appen fikk ikke bekreftet resultatet. Skann på nytt.`, 7000);
+      else toast(after.dtcs.length
         ? `${name}: slettet, men ${after.dtcs.length === 1 ? "1 kode kom" : after.dtcs.length + " koder kom"} tilbake med en gang. Feilen er fortsatt der.`
         : `${name}: feilkodene er slettet.` + (addr === 0x01 ? " Airbaglampen skal slukke etter neste start." : ""), 7000);
     } catch (err) { toast(err.message, 6000); }
@@ -821,7 +822,7 @@
     if (v.energyNow != null && v.energyMax != null) L.push("  Energi: " + f(v.energyNow, 1) + " av " + f(v.energyMax, 1) + " kWh");
     if (v.packV != null) L.push("  Spenning: " + f(v.packV, 1) + " V");
     if (v.cellMin != null) L.push("  Celler: " + f(v.cellMin, 3) + "–" + f(v.cellMax, 3) + " V");
-    L.push("  Feilkoder SME: " + (b.raw.dtcs.length ? b.raw.dtcs.map(d => d.code).join(", ") : "ingen"));
+    L.push("  Feilkoder SME: " + (b.raw.dtcs.length ? b.raw.dtcs.map(d => d.code + " (" + udsStatusText(d.status).text.toLowerCase() + ")").join(", ") : (b.raw.dtcError || "ingen")));
     L.push("  Rådata:");
     Object.keys(BATTERY_DIDS).map(Number).forEach(did => {
       const r = b.raw.dids[did] || {};
