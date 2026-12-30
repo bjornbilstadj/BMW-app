@@ -107,6 +107,8 @@
 
   // Statusbyte fra BMW-styreenhet (UDS 0x19)
   function udsStatusText(s) {
+    // Bit 6: ikke sjekket på nytt denne turen, så vi vet ikke om feilen er der nå
+    if ((s & 0x41) === 0x41) return { key: "ventende", text: "Ikke sjekket på nytt" };
     if (s & 0x01) return { key: "aktiv", text: "Aktiv nå" };
     if (s & 0x08) return { key: "lagret", text: "Lagret" };
     if (s & 0x04) return { key: "ventende", text: "Ventende" };
@@ -119,7 +121,65 @@
    * de to øverste bitene i koden (ISO 15031-6: P drivlinje, C understell, B karosseri, U nettverk).
    * ------------------------------------------------------------- */
   const BMW_DTC = {
-    CAD450: "Melding fra ladeenheten mangler. Batteristyringen hørte ikke fra ladeenheten en stund. Det er en kommunikasjonsfeil, ikke en feil på battericellene."
+    CAD450: "Melding fra ladeenheten mangler. Batteristyringen hørte ikke fra ladeenheten en stund. Det er en kommunikasjonsfeil, ikke en feil på battericellene.",
+    // Kodene fra eierens i4 (30.12.2026). Betydning fra den åpne kodelisten på carcoding.app, omskrevet på norsk.
+    "801C10": "Bilen ba om å koble strømkretsen 30F av og på igjen. Hendelse i strømstyringen.",
+    "CE1714": "Meldingen «bilens tilstand» mangler.",
+    "CE1738": "En melding fra parkeringssperren mangler.",
+    "CE1409": "Meldingen om sentrallås og luker mangler. Mottaker er ladekontrollen (LIM).",
+    "CE1405": "Meldingen om tenningsstatus mangler. Mottaker er ladekontrollen (LIM).",
+    "80337A": "For lav spenning internt i styreenheten. Kan henge sammen med lav 12-voltsspenning.",
+    "031D14": "Brudd på ledningen til venstre basshøyttaler (sentralbass).",
+    "B7F500": "Feil på diskanthøyttaleren i høyre bakdør.",
+    "03219F": "AC-lading: for høy temperatur i ladekontakten på bilen. Ladeeffekten ble satt ned. Sjekk ladekabel og kontakt hvis den kommer igjen.",
+    "D79714": "Meldingen «bilens tilstand» mangler.",
+    "D7984A": "Meldingen om kjølevæskenivå mangler.",
+    "22404B": "Aktiv luftklaff 2 (spjeldene i fronten): faktisk stilling stemmer ikke med ønsket stilling.",
+    "033DC5": "Girvelger: bilen rullet i feil retning da den gikk automatisk i N.",
+    "0318EA": "AC-lading, modul 2: for lav spenning fra strømnettet.",
+    "0300B0": "Vindu på passasjersiden: feil på bryteren i døren.",
+    "804081": "Bilen ble ikke kjøreklar som den skulle.",
+    "8040D2": "Overgangen til parkeringstilstand gikk ikke som den skulle.",
+    "804136": "CKT er slått av.",
+    "804164": "Dørkontakt på passasjersiden: brudd på ledningen eller defekt.",
+    "804246": "Venstre sidespeil: feil på varme eller automatisk nedblending.",
+    "804415": "Nøkkelen har lavt batteri.",
+    "8044D7": "Innvendig lys: antallet lysmoduler stemmer ikke.",
+    "8049A0": "Setebryter på førersiden: intern feil.",
+    "D90C1F": "Ingen kontakt på en intern datalinje (LIN K).",
+    "D90D0D": "Fikk ikke kontakt med høyre sidespeil.",
+    "801A55": "Tyverialarmen har gått. Detaljene ligger i alarmminnet.",
+    "026172": "Feil i den krypterte forbindelsen mellom styreenheter (IPsec).",
+    "026372": "Feil i den krypterte forbindelsen mellom styreenheter (IPsec).",
+    "031786": "Servicemelding: gjelder siste statusanrop.",
+    "031789": "Servicemelding: gjelder fjerntjenester.",
+    "03178A": "Servicemelding: generell feil med mobilnettet.",
+    "031791": "Servicemelding: gjelder Bluetooth-tilkobling.",
+    "031793": "Servicemelding: gjelder wifi-tilkobling.",
+    "031795": "Servicemelding: gjelder telefonboken.",
+    "031798": "Servicemelding: gjelder musikk over Bluetooth.",
+    "031799": "Servicemelding: gjelder tilkobling til app.",
+    "03179A": "Servicemelding: gjelder CarPlay-tilkobling.",
+    "B7F312": "Registrering i mobilnettet med SIM-profilen mislyktes.",
+    "B7F379": "Registrering i mobilnettet med kundens SIM-profil (CSIM) mislyktes.",
+    "B7F321": "Styreenheten startet programvaren på nytt.",
+    "B7F338": "Livstegn fra airbagstyringen manglet.",
+    "B7F35F": "Nødanrop var ikke tilgjengelig. Sjekk at bilen ikke viser varsel om nødanrop.",
+    "E14602": "Ethernet i bilen: dårlig signalkvalitet.",
+    "E14603": "Ethernet i bilen: brudd fordi en styreenhet startet på nytt.",
+    "E14618": "Ethernet i bilen: kommunikasjonsfeil.",
+    "E14700": "Klokken i styreenheten er ikke synkronisert med resten av bilen.",
+    "B7F8C3": "Midtskjermen svarte ikke.",
+    "B7F8F9": "Infotainmentsystemet startet seg selv på nytt etter en intern feil.",
+    "E1C600": "Ethernet i bilen: forbindelsen var nede.",
+    "E1C602": "Ethernet i bilen: dårlig signalkvalitet.",
+    "E4D714": "Meldingen «bilens tilstand» mangler.",
+    "E4D738": "En melding fra parkeringssperren mangler.",
+    "E4D409": "Meldingen om turtall for forakselen var utdatert.",
+    "E4D405": "Meldingen om turtall for bakakselen var utdatert.",
+    "802803": "Tilhenger, venstre baklys: overbelastning eller kortslutning.",
+    "802831": "Tilhengerkontakten: feil på mikrobryter eller ledning.",
+    "E554F6": "Signalet om kilometerstand og rekkevidde var ugyldig."
   };
   const BMW_DTC_KIND = [
     { kind: "Drivlinje", text: "Gjelder motor, batteri, lading eller kraftoverføring." },
@@ -168,16 +228,21 @@
     0x10: { short: "ZGM", name: "Sentral gateway" },
     0x12: { short: "DME/DDE", name: "Motorstyring" },
     0x13: { short: "DME2", name: "Motorstyring 2" },
+    0x14: { short: "LIM", name: "Ladekontroll (elbil)" },
     0x17: { short: "EKPS", name: "Drivstoffpumpe" },
     0x18: { short: "EGS", name: "Girkasse" },
     0x29: { short: "DSC", name: "Bremser, ABS og stabilitet" },
     0x30: { short: "EPS", name: "Elektrisk servostyring" },
+    0x37: { short: "AMP", name: "Lydforsterker" },
+    0x3A: { short: "Lader", name: "Ladeenhet (elbil)" },
     0x40: { short: "CAS/FEM/BDC", name: "Tilgang, nøkkel og karosseri" },
     0x56: { short: "FZD", name: "Takfunksjoner" },
     0x5D: { short: "KAFAS", name: "Kamera / førerassistanse" },
     0x60: { short: "KOMBI", name: "Instrumentpanel" },
+    0x61: { short: "TEL", name: "Mobilnett og nettjenester" },
     0x63: { short: "HU", name: "Infotainment / navigasjon" },
     0x64: { short: "PDC", name: "Parkeringssensorer" },
+    0x71: { short: "AHM", name: "Tilhenger" },
     0x72: { short: "FRM", name: "Lys (fotromsmodul)" },
     0x78: { short: "IHKA", name: "Klimaanlegg" }
   };

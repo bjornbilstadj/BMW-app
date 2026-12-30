@@ -22,7 +22,7 @@
   const sources = { sim: new SimulatedSource(), obd: new ObdSource() };
   let source = sources.sim;
   let connected = false;
-  const APP_VERSION = "1.9.1";
+  const APP_VERSION = "1.10";
   let supported = [];
   let currentView = "dashboard";
 
@@ -541,7 +541,7 @@
     last.modules = res;
     const nAct = (m) => m.dtcs.filter(isActive).length;
     const active = res.reduce((s, m) => s + nAct(m), 0), all = res.reduce((s, m) => s + m.dtcs.length, 0);
-    $("scanInfo").textContent = `${cancelled ? "Avbrutt · " : ""}Lest kl. ${timeNow()} · ${res.length} styreenheter svarte · Aktive feil nå: ${active} · Ikke aktive: ${all - active}`;
+    $("scanInfo").textContent = `${cancelled ? "Avbrutt · " : ""}Lest kl. ${timeNow()} · ${res.length} styreenheter svarte · Aktive feil nå: ${active} · Andre: ${all - active}`;
     $("copyDtcBtn").hidden = $("copyDtcNote").hidden = !res.length;
     last.modulesInfo = { time: new Date(), cancelled: !!cancelled };
     $("moduleNote").hidden = !res.some(m => m.dtcs.length);
@@ -553,10 +553,10 @@
       const n = m.dtcs.length;
       const state = m.error ? `<span class="tag historikk">Ingen data</span>`
         : nAct(m) ? `<span class="tag aktiv">${nAct(m)} aktiv${nAct(m) > 1 ? "e" : ""}</span>`
-        : n ? `<span class="tag historikk">${n} ikke aktiv${n > 1 ? "e" : ""}</span>` : `<span class="tag ok">OK</span>`;
+        : n ? `<span class="tag historikk">${n} eldre</span>` : `<span class="tag ok">OK</span>`;
       const act = m.dtcs.filter(isActive), old = m.dtcs.filter(d => !isActive(d));
       const codes = n ? (act.length ? `<ul class="module-codes">${act.map(bmwCodeHtml).join("")}</ul>` : "") +
-        (old.length ? `<details class="old-codes"><summary>Vis ${old.length} som ikke ${old.length > 1 ? "er aktive" : "er aktiv"}</summary><ul class="module-codes">${old.map(bmwCodeHtml).join("")}</ul></details>` : "") : (m.error ? `<p class="muted small">${esc(m.error)}</p>` : "");
+        (old.length ? `<details class="old-codes"><summary>Vis ${old.length} ${old.length > 1 ? "andre koder" : "annen kode"}</summary><ul class="module-codes">${old.map(bmwCodeHtml).join("")}</ul></details>` : "") : (m.error ? `<p class="muted small">${esc(m.error)}</p>` : "");
       return `<li class="module ${nAct(m) ? "has-faults" : ""}">
         <div class="module-head"><span class="module-short">${esc(info.short)}</span>
         <span class="dtc-main"><div class="dtc-title">${esc(info.name)}</div><div class="dtc-system">Adresse 0x${hex2(m.addr)}</div></span>${state}</div>
@@ -944,13 +944,13 @@
     const all = mods.flatMap(m => m.dtcs), act = all.filter(isActive).length;
     L.push("FEILKODERAPPORT – " + (info.time || new Date()).toLocaleString("nb-NO") + " · app " + APP_VERSION + (info.cancelled ? " · AVBRUTT, ikke alle er sjekket" : ""));
     L.push("Bil: " + ($("vehicleLine").textContent || "–"));
-    L.push(`Styreenheter som svarte: ${mods.length} · Aktive koder: ${act} · Ikke aktive: ${all.length - act}`);
+    L.push(`Styreenheter som svarte: ${mods.length} · Aktive koder: ${act} · Andre: ${all.length - act}`);
     if (last.dtcs) DTC_GROUPS.forEach(g => L.push(g.title + " motorkoder: " + (last.dtcs[g.key].join(", ") || "ingen")));
     L.push("", "Kode [status] merkelapp");
     mods.slice().sort((a, b) => a.addr - b.addr).forEach(m => {
       L.push("0x" + hex2(m.addr) + " " + moduleInfo(m.addr).short + ": " + (m.error || (m.dtcs.length ? "" : "ingen koder")) +
         (m.rest ? " (OBS: " + m.rest + " byte til overs i svaret)" : ""));
-      m.dtcs.forEach(d => L.push("  " + d.code + " [" + hex2(d.status) + "] " + udsStatusText(d.status).text.toLowerCase()));
+      m.dtcs.forEach(d => L.push("  " + d.code + " [" + hex2(d.status) + "] " + udsStatusText(d.status).text.toLowerCase() + (bmwDtcInfo(d.code).known ? " – " + bmwDtcInfo(d.code).text : "")));
     });
     if (source.kind === "sim") L.push("", "(Data fra simulator)");
     return L.join("\n");

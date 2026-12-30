@@ -54,7 +54,7 @@ Cars: a BMW 1-series and a 2022 BMW i4 M50 (G26). Adapter: **OBDLink CX** (Bluet
 
 ## Roadmap
 1. Test v1.0 on the real cars (F20 and i4) and fix what the real adapter does differently.
-2. Explanations for BMW module fault codes (6-hex-digit codes): v1.9 shows a general category (`bmwDtcInfo()` in obd.js) and splits active from non-active; add exact texts to `BMW_DTC` for the codes the owner actually sends, only with a known source.
+2. Explanations for BMW module fault codes (6-hex-digit codes): v1.9 shows a general category (`bmwDtcInfo()` in obd.js) and splits active from non-active; add exact texts to `BMW_DTC` for the codes the owner actually sends, only with a known source. **Module scan confirmed on the real i4 (2026-12-30):** 24 modules, 58 codes, all status bytes match the 0C mask; v1.10 explains all 58 (source: carcoding.app). Status with bits 0x41 = failed earlier, not re-tested this cycle, shown as «Ikke sjekket på nytt».
 3. Verify the HV battery test on the real i4 (see below) and adjust DIDs/scaling from the raw data the owner sends.
 4. Later maybe: wrap as a native iOS app with Capacitor.
 
