@@ -782,7 +782,8 @@
       (raw.dtcs.length ? `<div class="verdict-item crit"><i></i><div><b>Feilkoder</b>Batteristyringen har ${raw.dtcs.length} feilkode(r). Se under.</div></div>` : "");
 
     $("batKv").innerHTML = kv([
-      ["Restkapasitet (SoH)", v.soh != null ? v.soh + " %" : ""],
+      ["Restkapasitet (SoH)", v.soh != null ? f(v.soh, v.soh % 1 ? 1 : 0) + " %" : ""],
+      ["Energi nå / maks", v.energyNow != null && v.energyMax != null ? `${f(v.energyNow, 1)} / ${f(v.energyMax, 1)} kWh` : ""],
       ["Beregnet brukbar kapasitet", v.soh != null ? f(netKwh() * v.soh / 100, 1) + " kWh" : ""],
       ["Ladenivå (SoC)", v.soc != null ? f(v.soc, 1) + " %" : ""],
       ["Ladevindu (min–maks)", v.socMin != null && v.socMax != null ? f(v.socMin, 0) + "–" + f(v.socMax, 0) + " %" : ""],
@@ -817,6 +818,7 @@
     const L = ["HØYVOLTSBATTERI (testet " + b.time.toLocaleString("nb-NO") + ")"];
     a.items.forEach(i => L.push("  " + i.key + ": " + i.text));
     if (v.soc != null) L.push("  Ladenivå: " + f(v.soc, 1) + " %");
+    if (v.energyNow != null && v.energyMax != null) L.push("  Energi: " + f(v.energyNow, 1) + " av " + f(v.energyMax, 1) + " kWh");
     if (v.packV != null) L.push("  Spenning: " + f(v.packV, 1) + " V");
     if (v.cellMin != null) L.push("  Celler: " + f(v.cellMin, 3) + "–" + f(v.cellMax, 3) + " V");
     L.push("  Feilkoder SME: " + (b.raw.dtcs.length ? b.raw.dtcs.map(d => d.code).join(", ") : "ingen"));

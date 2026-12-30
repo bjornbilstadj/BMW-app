@@ -308,7 +308,7 @@
 
   const BATTERY_DIDS = {
     0x6335: { name: "Restkapasitet (SoH)", min: 4, f: d => ({ soh: inRange(u32at(d, 0), 30, 110) }) },
-    0xDDBC: { name: "Ladenivå (SoC)", min: 2, f: d => ({
+    0xDDBC: { name: "Ladenivå (SoC)", min: 2, f: d => d.every(b => b === 0) ? {} : ({   // i4 svarer bare nuller her
       soc: inRange(u16at(d, 0) / 10, 0, 100),
       socMax: d.length >= 4 ? inRange(u16at(d, 2) / 10, 0, 100) : null,
       socMin: d.length >= 6 ? inRange(u16at(d, 4) / 10, 0, 100) : null }) },
@@ -321,7 +321,17 @@
     0xDFA0: { name: "Celletilstand", min: 18, f: d => ({
       capMin: inRange(u16at(d, 0) / 100, 1, 1000), capMax: inRange(u16at(d, 2) / 100, 1, 1000), capAvg: inRange(u16at(d, 4) / 100, 1, 1000),
       cellMin2: inRange(u16at(d, 6) / 10000, 2, 4.6), cellMax2: inRange(u16at(d, 8) / 10000, 2, 4.6), cellAvg: inRange(u16at(d, 10) / 10000, 2, 4.6),
-      ctMin: inRange(s16at(d, 12) / 100, -40, 90), ctMax: inRange(s16at(d, 14) / 100, -40, 90) }) }
+      ctMin: inRange(s16at(d, 12) / 100, -40, 90), ctMax: inRange(s16at(d, 14) / 100, -40, 90) }) },
+    // Femte generasjon (i4, iX, iX3, iX1, i7). Tolkning fra åpen kildekode (Battery-Emulator, BMW-IX-BATTERY).
+    0xE545: { name: "Gen5: Restkapasitet (SoH)", min: 8, f: d => ({
+      sohMin: inRange(u16at(d, 2) / 100, 30, 110), soh: inRange(u16at(d, 4) / 100, 30, 110), sohMax: inRange(u16at(d, 6) / 100, 30, 110) }) },
+    0xE5CE: { name: "Gen5: Ladenivå (SoC)", min: 6, f: d => ({ soc: inRange(u16at(d, 0) / 100, 0.01, 100) }) },
+    0xE5C7: { name: "Gen5: Energi nå / maks", min: 4, f: d => ({
+      energyNow: inRange(u16at(d, 0) / 100 - 50, 0, 150), energyMax: inRange(u16at(d, 2) / 100 - 50, 5, 150) }) },
+    0xE553: { name: "Gen5: Cellespenning min/maks", min: 4, f: d => ({
+      cellMin: inRange(u16at(d, 0) / 1000, 2, 4.6), cellMax: inRange(u16at(d, 2) / 1000, 2, 4.6) }) },
+    0xE54D: { name: "Gen5: Batterispenning", min: 2, f: d => ({ packV: inRange(u16at(d, 0) / 100, 100, 600) }) },
+    0xE561: { name: "Gen5: Batteristrøm", min: 4, f: d => ({ current: inRange(s32at(d, 0) / 100, -1500, 1500) }) }
   };
 
   // Samler alle verdier fra rådata { did: { bytes } } til ett objekt
@@ -348,7 +358,7 @@
     if (v.soh != null) {
       const lvl = v.soh >= 90 ? "good" : v.soh >= 80 ? "warn" : "crit";
       const word = v.soh >= 95 ? "Utmerket" : v.soh >= 90 ? "God" : v.soh >= 80 ? "Normal slitasje" : v.soh >= 70 ? "Svekket" : "Bør sjekkes";
-      items.push({ key: "Kapasitet", level: lvl, text: `${word}: ${v.soh} % av opprinnelig kapasitet` +
+      items.push({ key: "Kapasitet", level: lvl, text: `${word}: ${v.soh % 1 ? fmt1(v.soh) : v.soh} % av opprinnelig kapasitet` +
         (netKwh ? ` (ca. ${(netKwh * v.soh / 100).toFixed(1).replace(".", ",")} kWh brukbart).` : ".") });
     } else items.push({ key: "Kapasitet", level: "unknown", text: "Bilen oppga ikke restkapasitet (SoH)." });
 
