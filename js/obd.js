@@ -232,10 +232,13 @@
           ecu(id).msgs.push(data.slice(1, 1 + len));
         } else if (type === 1) {
           const len = ((data[0] & 0x0F) << 8) | data[1];
-          pending.set(id, { len, bytes: data.slice(2) });
+          pending.set(id, { len, bytes: data.slice(2), next: 1 });
         } else if (type === 2) {
           const p = pending.get(id);
-          if (!p) continue;
+          if (!p || p.broken) continue;
+          // Mangler en del midt i svaret, ville alt etter den blitt forskjøvet: behandle det som avkuttet
+          if ((data[0] & 0x0F) !== p.next) { p.broken = true; continue; }
+          p.next = (p.next + 1) & 0x0F;
           p.bytes.push(...data.slice(1));
           if (p.bytes.length >= p.len) { ecu(id).msgs.push(p.bytes.slice(0, p.len)); pending.delete(id); }
         }
@@ -332,8 +335,16 @@
     0xE553: { name: "Gen5: Cellespenning min/maks", min: 4, f: d => ({
       cellMin: inRange(u16at(d, 0) / 1000, 2, 4.6), cellMax: inRange(u16at(d, 2) / 1000, 2, 4.6) }) },
     0xE54D: { name: "Gen5: Batterispenning", min: 2, f: d => ({ packV: inRange(u16at(d, 0) / 100, 100, 600) }) },
-    0xE561: { name: "Gen5: Batteristrøm", min: 4, f: d => ({ current: inRange(s32at(d, 0) / 100, -1500, 1500) }) }
+    0xE561: { name: "Gen5: Batteristrøm", min: 4, f: d => ({ current: inRange(s32at(d, 0) / 100, -1500, 1500) }) },
+    0xE554: { name: "Gen5: Spenning per celle", min: 20, f: d => ({ cells: cellList(d) }) }
   };
+  // Cellespenninger i mV, to byte per celle. Tomme plasser på slutten tas bort; ugyldige midt i blir null.
+  function cellList(d) {
+    const c = [];
+    for (let i = 0; i + 1 < d.length; i += 2) { const v = inRange(u16at(d, i) / 1000, 2, 4.6); c.push(v); }
+    while (c.length && c[c.length - 1] === null) c.pop();
+    return c.length >= 10 ? c : null;
+  }
 
   // Samler alle verdier fra rådata { did: { bytes } } til ett objekt
   function decodeBattery(raw) {
@@ -349,6 +360,13 @@
     if (v.cellMax == null && v.cellMax2 != null) v.cellMax = v.cellMax2;
     if (v.cellMin != null && v.cellMax != null && v.cellMax >= v.cellMin) v.spreadMv = Math.round((v.cellMax - v.cellMin) * 1000);
     if (v.tMin == null && v.ctMin != null) { v.tMin = v.ctMin; v.tMax = v.ctMax; }
+    if (v.energyNow != null && v.energyMax) v.socUsable = Math.min(100, v.energyNow / v.energyMax * 100); // som i bilens display
+    if (v.cells) {
+      const ok = v.cells.filter(x => x !== null);
+      v.cellMean = ok.reduce((a, b) => a + b, 0) / ok.length;
+      v.cellLow = v.cells.indexOf(Math.min(...ok)); v.cellHigh = v.cells.indexOf(Math.max(...ok));
+      if (v.cellMin == null) { v.cellMin = Math.min(...ok); v.cellMax = Math.max(...ok); v.spreadMv = Math.round((v.cellMax - v.cellMin) * 1000); }
+    }
     if (v.packV != null && v.current != null) v.powerKw = v.packV * v.current / 1000;
     return v;
   }

@@ -786,7 +786,8 @@
       ["Restkapasitet (SoH)", v.soh != null ? f(v.soh, v.soh % 1 ? 1 : 0) + " %" : ""],
       ["Energi nå / maks", v.energyNow != null && v.energyMax != null ? `${f(v.energyNow, 1)} / ${f(v.energyMax, 1)} kWh` : ""],
       ["Beregnet brukbar kapasitet", v.soh != null ? f(netKwh() * v.soh / 100, 1) + " kWh" : ""],
-      ["Ladenivå (SoC)", v.soc != null ? f(v.soc, 1) + " %" : ""],
+      ["Ladenivå (som i bilens display)", v.socUsable != null ? "ca. " + f(v.socUsable, 0) + " %" : ""],
+      ["Ladenivå for hele batteriet (SoC)", v.soc != null ? f(v.soc, 1) + " %" : ""],
       ["Ladevindu (min–maks)", v.socMin != null && v.socMax != null ? f(v.socMin, 0) + "–" + f(v.socMax, 0) + " %" : ""],
       ["Batterispenning", v.packV != null ? f(v.packV, 1) + " V" : ""],
       ["Strøm", v.current != null ? f(v.current, 1) + " A" : ""],
@@ -800,6 +801,8 @@
       ["Temperatur snitt", v.tAvg != null ? f(v.tAvg, 1) + " °C" : ""]
     ]);
 
+    renderCells(v);
+
     $("batDtcs").innerHTML = raw.dtcs.length
       ? `<ul class="module-codes">${raw.dtcs.map(d => { const st = udsStatusText(d.status);
           return `<li><span class="dtc-code">${d.code}</span><span class="tag ${st.key}">${st.text}</span></li>`; }).join("")}</ul>`
@@ -812,6 +815,48 @@
     }).join("");
   }
 
+  // Spenning per celle: avvik fra snittet som stolper (36 per rad, samme skala), og en tabell med alle
+  const mv = (x) => (x > 0 ? "+" : x < 0 ? "−" : "") + f(Math.abs(x), 1) + " mV";
+  function renderCells(v) {
+    const card = $("batCellsCard");
+    card.hidden = !v.cells;
+    if (!v.cells) return;
+    const c = v.cells, PER = 36, W = 360, H = 84, mid = 38, half = 30;
+    const dev = c.map(x => x === null ? null : (x - v.cellMean) * 1000);
+    const scale = Math.max(5, Math.ceil(Math.max(...dev.map(x => Math.abs(x || 0))) / 5) * 5);
+    $("batCellsInfo").textContent = `${c.length} celler. Snitt ${f(v.cellMean, 3)} V. Lavest er celle ${v.cellLow + 1} (${f(c[v.cellLow], 3)} V), høyest er celle ${v.cellHigh + 1} (${f(c[v.cellHigh], 3)} V).`;
+    $("batCellsScale").textContent = `Stolpene viser avviket fra snittet. Full høyde er ${scale} mV. Trykk på en stolpe for å se cellen.`;
+    let html = "";
+    for (let s = 0; s < c.length; s += PER) {
+      const n = Math.min(PER, c.length - s), step = W / PER;
+      let g = `<line x1="0" x2="${W}" y1="${mid}" y2="${mid}" class="cell-base"/>`;
+      for (let i = 0; i < n; i++) {
+        const k = s + i, x = i * step + 1, d = dev[k];
+        if (d === null) { g += `<text x="${x + 4}" y="${mid - 3}" class="cell-tick">?</text>`; continue; }
+        const h = Math.max(1, Math.abs(d) / scale * half);
+        g += `<rect x="${x}" y="${d >= 0 ? mid - h : mid}" width="${step - 2}" height="${h}" rx="1.5" class="cell-bar${k === v.cellLow || k === v.cellHigh ? " ext" : ""}" data-bar="${k}"/>`;
+      }
+      for (let i = 0; i < n; i++) if (i === 0 || (i + 1) % 6 === 0) g += `<text x="${i * step + step / 2}" y="${H - 3}" text-anchor="${i === 0 ? "start" : i === PER - 1 ? "end" : "middle"}" class="cell-tick">${s + i + 1}</text>`;
+      html += `<svg viewBox="0 0 ${W} ${H}" data-start="${s}" data-n="${n}" role="img" aria-label="Avvik fra snittet for celle ${s + 1} til ${s + n}">${g}</svg>`;
+    }
+    $("batCellsChart").innerHTML = html;
+    $("batCellsTable").innerHTML = c.map((x, i) =>
+      `<li class="${i === v.cellLow || i === v.cellHigh ? "ext" : ""}"><span>${i + 1}</span><b>${x === null ? "–" : f(x, 3)}</b>${i === v.cellLow ? "<em>lavest</em>" : i === v.cellHigh ? "<em>høyest</em>" : ""}</li>`).join("");
+    const pick = (k) => {
+      $("batCellsChart").querySelectorAll(".sel").forEach(e => e.classList.remove("sel"));
+      const bar = $("batCellsChart").querySelector(`[data-bar="${k}"]`);
+      if (bar) bar.classList.add("sel");
+      $("batCellPick").textContent = c[k] === null ? `Celle ${k + 1}: ingen verdi` : `Celle ${k + 1}: ${f(c[k], 3)} V (${mv(dev[k])} fra snittet)`;
+    };
+    $("batCellsChart").onpointerdown = $("batCellsChart").onpointermove = (e) => {
+      const svg = e.target.closest("svg"); if (!svg) return;
+      const r = svg.getBoundingClientRect();
+      const i = Math.floor((e.clientX - r.left) / r.width * PER);
+      if (i >= 0 && i < +svg.dataset.n) pick(+svg.dataset.start + i);
+    };
+    pick(v.cellLow);
+  }
+
   function batteryReportLines() {
     const b = last.battery;
     if (!b || !b.values) return ["Høyvoltsbatteri: ikke testet"];
@@ -822,6 +867,11 @@
     if (v.energyNow != null && v.energyMax != null) L.push("  Energi: " + f(v.energyNow, 1) + " av " + f(v.energyMax, 1) + " kWh");
     if (v.packV != null) L.push("  Spenning: " + f(v.packV, 1) + " V");
     if (v.cellMin != null) L.push("  Celler: " + f(v.cellMin, 3) + "–" + f(v.cellMax, 3) + " V");
+    if (v.socUsable != null) L.push("  Ladenivå som i displayet: ca. " + f(v.socUsable, 0) + " %");
+    if (v.cells) {
+      L.push(`  Per celle (${v.cells.length} celler, snitt ${f(v.cellMean, 3)} V, lavest nr. ${v.cellLow + 1}, høyest nr. ${v.cellHigh + 1}), i mV:`);
+      for (let i = 0; i < v.cells.length; i += 12) L.push(`    ${i + 1}–${Math.min(i + 12, v.cells.length)}: ` + v.cells.slice(i, i + 12).map(x => x === null ? "–" : Math.round(x * 1000)).join(" "));
+    }
     L.push("  Feilkoder SME: " + (b.raw.dtcs.length ? b.raw.dtcs.map(d => d.code + " (" + udsStatusText(d.status).text.toLowerCase() + ")").join(", ") : (b.raw.dtcError || "ingen")));
     L.push("  Rådata:");
     Object.keys(BATTERY_DIDS).map(Number).forEach(did => {
